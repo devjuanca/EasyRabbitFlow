@@ -98,4 +98,73 @@ public class PublishOutcomeTests
         Assert.True(succeeded.Success);
         Assert.Equal(PublishOutcome.Confirmed, succeeded.Outcome);
     }
+
+    [Fact]
+    public void PublicFactories_BuildSingleResults_AsThePublisherReturnsThem()
+    {
+        var confirmed = PublishResult.Confirmed("orders", "eu", "id-1");
+
+        Assert.True(confirmed.Success);
+        Assert.Equal(PublishOutcome.Confirmed, confirmed.Outcome);
+        Assert.Equal("orders", confirmed.Destination);
+        Assert.Equal("eu", confirmed.RoutingKey);
+        Assert.Equal("id-1", confirmed.MessageId);
+        Assert.Null(confirmed.Error);
+
+        var failed = PublishResult.Failed("orders", "eu", "id-2", ConnectionLost, PublishOutcome.Unknown);
+
+        Assert.False(failed.Success);
+        Assert.Equal(PublishOutcome.Unknown, failed.Outcome);
+        Assert.Same(ConnectionLost, failed.Error);
+        Assert.Equal("id-2", failed.MessageId);
+    }
+
+    [Theory]
+    [InlineData(PublishOutcome.Returned)]
+    [InlineData(PublishOutcome.Rejected)]
+    [InlineData(PublishOutcome.NotSent)]
+    [InlineData(PublishOutcome.Unknown)]
+    public void PublicFailedFactory_AcceptsEveryFailureOutcome(PublishOutcome outcome)
+    {
+        Assert.Equal(outcome, PublishResult.Failed("orders", "", "id", ConnectionLost, outcome).Outcome);
+        Assert.Equal(outcome, BatchPublishResult.Failed("orders", "", ChannelMode.Confirm, 3, ConnectionLost, outcome).Outcome);
+    }
+
+    [Fact]
+    public void PublicFailedFactory_RejectsTheConfirmedOutcome_AndAMissingError()
+    {
+        Assert.Throws<ArgumentException>(() => PublishResult.Failed("orders", "", "id", ConnectionLost, PublishOutcome.Confirmed));
+        Assert.Throws<ArgumentNullException>(() => PublishResult.Failed("orders", "", "id", null!, PublishOutcome.Unknown));
+        Assert.Throws<ArgumentException>(() => BatchPublishResult.Failed("orders", "", ChannelMode.Confirm, 3, ConnectionLost, PublishOutcome.Confirmed));
+        Assert.Throws<ArgumentNullException>(() => BatchPublishResult.Failed("orders", "", ChannelMode.Confirm, 3, null!, PublishOutcome.Unknown));
+    }
+
+    [Fact]
+    public void PublicFactories_BuildBatchResults_AsThePublisherReturnsThem()
+    {
+        var ids = new[] { "a", "b", "c" };
+
+        var confirmed = BatchPublishResult.Confirmed("orders", "", ChannelMode.Transactional, ids);
+
+        Assert.True(confirmed.Success);
+        Assert.Equal(PublishOutcome.Confirmed, confirmed.Outcome);
+        Assert.Equal(3, confirmed.MessageCount);
+        Assert.Equal(ids, confirmed.MessageIds);
+        Assert.Equal(ids, confirmed.ConfirmedMessageIds);
+        Assert.Equal(ChannelMode.Transactional, confirmed.ChannelMode);
+
+        var failed = BatchPublishResult.Failed("orders", "", ChannelMode.Confirm, 3, ConnectionLost, PublishOutcome.Rejected, ids, new[] { "a" });
+
+        Assert.False(failed.Success);
+        Assert.Equal(PublishOutcome.Rejected, failed.Outcome);
+        Assert.Equal(3, failed.MessageCount);
+        Assert.Equal(ids, failed.MessageIds);
+        Assert.Equal(new[] { "a" }, failed.ConfirmedMessageIds);
+        Assert.Same(ConnectionLost, failed.Error);
+
+        var bare = BatchPublishResult.Failed("orders", "", ChannelMode.Confirm, 3, ConnectionLost, PublishOutcome.NotSent);
+
+        Assert.Empty(bare.MessageIds);
+        Assert.Empty(bare.ConfirmedMessageIds);
+    }
 }

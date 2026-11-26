@@ -245,6 +245,30 @@ switch (result.Outcome)
 For a failed batch, `Outcome` describes the message or step that ended it, and `ConfirmedMessageIds` lists what the
 broker had accepted by then.
 
+#### Results in your tests
+
+`PublishResult` and `BatchPublishResult` can be created directly (v9.0.0), so a test that replaces
+`IRabbitFlowPublisher` with a fake or a mock can hand back any result and check how the code reacts to it:
+
+```csharp
+var confirmed = PublishResult.Confirmed("orders-queue", routingKey: "", messageId: "order-1");
+
+var unknown = PublishResult.Failed("orders-queue", "", "order-1",
+    new TimeoutException("confirm not received"), PublishOutcome.Unknown);
+
+var batchOk = BatchPublishResult.Confirmed("orders-queue", "", ChannelMode.Confirm, new[] { "a", "b" });
+
+var batchRejected = BatchPublishResult.Failed("orders-queue", "", ChannelMode.Confirm, messageCount: 3,
+    new InvalidOperationException("queue full"), PublishOutcome.Rejected,
+    messageIds: new[] { "a", "b", "c" }, confirmedMessageIds: new[] { "a" });
+
+// NSubstitute example
+publisher.PublishAsync(Arg.Any<OrderEvent>(), "orders-queue", cancellationToken: Arg.Any<CancellationToken>())
+         .Returns(unknown);
+```
+
+`Failed` accepts every outcome except `Confirmed`.
+
 ### Idempotency
 
 **An uncertain confirmation is not proof of non-delivery.** Connection loss, cancellation or a timeout while awaiting confirmation can produce `Success = false` after the broker accepted the message; the result then reports [`Outcome = Unknown`](#publish-outcome). This affects single publishes and both batch modes. `Mandatory` detects returns; it does not remove this ambiguity. Retrying with the same `MessageId` enables application-level deduplication but RabbitMQ does not deduplicate ordinary queue publications by that property alone. See [RabbitMQ reliability](https://www.rabbitmq.com/docs/reliability).

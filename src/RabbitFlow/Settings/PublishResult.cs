@@ -63,6 +63,49 @@ namespace EasyRabbitFlow.Settings
             Error = error;
         }
 
+        /// <summary>
+        /// Creates the result of a publication the broker confirmed, as the publisher returns it. Meant for tests
+        /// that replace <c>IRabbitFlowPublisher</c> with a fake and need a result to hand back.
+        /// </summary>
+        /// <param name="destination">The exchange or queue the message was published to.</param>
+        /// <param name="routingKey">The routing key; empty when publishing straight to a queue.</param>
+        /// <param name="messageId">The identifier of the message.</param>
+        public static PublishResult Confirmed(string destination, string routingKey, string messageId)
+        {
+            if (destination is null) throw new ArgumentNullException(nameof(destination));
+            if (routingKey is null) throw new ArgumentNullException(nameof(routingKey));
+            if (messageId is null) throw new ArgumentNullException(nameof(messageId));
+
+            return new PublishResult(PublishOutcome.Confirmed, destination, routingKey, messageId, null);
+        }
+
+        /// <summary>
+        /// Creates the result of a publication that failed, as the publisher returns it. Meant for tests that
+        /// replace <c>IRabbitFlowPublisher</c> with a fake: choose the <paramref name="outcome"/> the code under
+        /// test has to react to (returned, rejected, not sent, unknown).
+        /// </summary>
+        /// <param name="destination">The exchange or queue the message was published to.</param>
+        /// <param name="routingKey">The routing key; empty when publishing straight to a queue.</param>
+        /// <param name="messageId">The identifier of the message.</param>
+        /// <param name="error">The exception the result carries in <see cref="Error"/>.</param>
+        /// <param name="outcome">Any outcome except <see cref="PublishOutcome.Confirmed"/>.</param>
+        public static PublishResult Failed(string destination, string routingKey, string messageId, Exception error, PublishOutcome outcome)
+        {
+            if (destination is null) throw new ArgumentNullException(nameof(destination));
+            if (routingKey is null) throw new ArgumentNullException(nameof(routingKey));
+            if (messageId is null) throw new ArgumentNullException(nameof(messageId));
+            if (error is null) throw new ArgumentNullException(nameof(error));
+
+            if (outcome == PublishOutcome.Confirmed)
+            {
+                throw new ArgumentException("A failed result cannot have the outcome Confirmed; use PublishResult.Confirmed for a successful one.", nameof(outcome));
+            }
+
+            return new PublishResult(outcome, destination, routingKey, messageId, error);
+        }
+
+        // The internal factories keep their names and signatures: tests written before the public ones existed reach
+        // them by name through reflection.
         internal static PublishResult Successful(string destination, string routingKey, string messageId)
             => new PublishResult(PublishOutcome.Confirmed, destination, routingKey, messageId, null);
 
@@ -157,6 +200,52 @@ namespace EasyRabbitFlow.Settings
             Error = error;
         }
 
+        /// <summary>
+        /// Creates the result of a batch that was published completely, as the publisher returns it. Meant for
+        /// tests that replace <c>IRabbitFlowPublisher</c> with a fake.
+        /// </summary>
+        /// <param name="destination">The exchange or queue the batch was published to.</param>
+        /// <param name="routingKey">The routing key; empty when publishing straight to a queue.</param>
+        /// <param name="channelMode">The mode the batch was published in.</param>
+        /// <param name="messageIds">The identifiers of the messages, in input order. They are also the confirmed ones.</param>
+        public static BatchPublishResult Confirmed(string destination, string routingKey, ChannelMode channelMode, IReadOnlyList<string> messageIds)
+        {
+            if (destination is null) throw new ArgumentNullException(nameof(destination));
+            if (routingKey is null) throw new ArgumentNullException(nameof(routingKey));
+            if (messageIds is null) throw new ArgumentNullException(nameof(messageIds));
+
+            return new BatchPublishResult(PublishOutcome.Confirmed, destination, routingKey, channelMode, messageIds.Count, messageIds, messageIds, null);
+        }
+
+        /// <summary>
+        /// Creates the result of a batch that failed, as the publisher returns it. Meant for tests that replace
+        /// <c>IRabbitFlowPublisher</c> with a fake.
+        /// </summary>
+        /// <param name="destination">The exchange or queue the batch was published to.</param>
+        /// <param name="routingKey">The routing key; empty when publishing straight to a queue.</param>
+        /// <param name="channelMode">The mode the batch was published in.</param>
+        /// <param name="messageCount">The number of messages the batch had.</param>
+        /// <param name="error">The exception the result carries in <see cref="Error"/>.</param>
+        /// <param name="outcome">Any outcome except <see cref="PublishOutcome.Confirmed"/>.</param>
+        /// <param name="messageIds">The identifiers of the messages handed to the broker; none when omitted.</param>
+        /// <param name="confirmedMessageIds">The identifiers of the messages the broker accepted; none when omitted.</param>
+        public static BatchPublishResult Failed(string destination, string routingKey, ChannelMode channelMode, int messageCount, Exception error, PublishOutcome outcome, IReadOnlyList<string>? messageIds = null, IReadOnlyList<string>? confirmedMessageIds = null)
+        {
+            if (destination is null) throw new ArgumentNullException(nameof(destination));
+            if (routingKey is null) throw new ArgumentNullException(nameof(routingKey));
+            if (error is null) throw new ArgumentNullException(nameof(error));
+
+            if (outcome == PublishOutcome.Confirmed)
+            {
+                throw new ArgumentException("A failed result cannot have the outcome Confirmed; use BatchPublishResult.Confirmed for a successful one.", nameof(outcome));
+            }
+
+            return new BatchPublishResult(outcome, destination, routingKey, channelMode, messageCount,
+                messageIds ?? Array.Empty<string>(), confirmedMessageIds ?? Array.Empty<string>(), error);
+        }
+
+        // The internal factories keep their names and signatures: tests written before the public ones existed reach
+        // them by name through reflection.
         internal static BatchPublishResult Successful(string destination, string routingKey, ChannelMode channelMode, int messageCount, IReadOnlyList<string> messageIds)
             => new BatchPublishResult(PublishOutcome.Confirmed, destination, routingKey, channelMode, messageCount, messageIds, messageIds, null);
 
