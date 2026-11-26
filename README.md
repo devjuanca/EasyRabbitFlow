@@ -21,6 +21,7 @@
 
 > v9.0.0 changes some behaviors. See [Breaking Changes (v9.0.0)](#breaking-changes-v900) before upgrading.
 
+- **Breaking: temporary runs report instead of throwing, and `onError` gets the cause** — `onError` now receives the `TemporaryRunError` (stage and reason) between the message and the token; a broker that cannot be reached returns a failed result with stage `Setup` instead of throwing; and a `null` or empty collection invokes the completion callback, as an empty asynchronous source already did. See [Error Handling](docs/temporary-processing.md#error-handling-with-onerror).
 - **Publish methods that name the destination** — `PublishToQueueAsync`, `PublishToExchangeAsync`, `PublishBatchToQueueAsync` and `PublishBatchToExchangeAsync` say where the message goes, so a call with two strings is never ambiguous between "exchange and routing key" and "queue and message id". They are extension methods over `IRabbitFlowPublisher`; `PublishAsync` and `PublishBatchAsync` are unchanged. See [Publishing](docs/publishing.md).
 - **Explicit publish outcome** — `PublishResult.Outcome` and `BatchPublishResult.Outcome` say what is known about a publication: `Confirmed`, `Returned`, `Rejected`, `NotSent` or `Unknown`. A caller that retries (an application, an outbox) can tell a failure that delivered nothing from one whose fate is unknown and may duplicate. Batches also report `ConfirmedMessageIds`. See [Publish outcome](docs/publishing.md#publish-outcome).
 
@@ -325,6 +326,24 @@ A consumer class registered for several queues used to share the last registrati
 **A `Confirm` batch can send messages after one the broker refuses**
 
 `PublishBatchAsync` in `Confirm` mode without `Mandatory` now awaits confirmations in windows of up to 128 messages. A message the broker refuses (a nack) is known when its window is awaited, so the rest of that window has already been sent; before, nothing was sent after the first refused message. A message that cannot be sent at all (`null`, empty `MessageId`, serialization error) still ends the batch at that message, and batches with `Mandatory = true` still publish one message at a time.
+
+**Temporary runs: `onError` has a new parameter**
+
+`onError` was `Func<T, CancellationToken, Task>` and is now `Func<T, TemporaryRunError, CancellationToken, Task>`: the error says at which stage the message failed and why.
+
+**Migration:** add the middle parameter — `onError: (message, error, ct) => ...`, or `(message, _, ct)` to ignore it.
+
+**Temporary runs: a run that cannot start returns a result instead of throwing**
+
+When the broker cannot be reached or the temporary queue cannot be created, `RunAsync` used to throw the connection exception. It now returns a failed `TemporaryRunResult` with one error of stage `Setup` and invokes the completion callback.
+
+**Migration:** replace a `try`/`catch` around `RunAsync` for broker failures with a check of `result.Success` / `result.Errors`. Invalid arguments still throw.
+
+**Temporary runs: an empty collection invokes the completion callback**
+
+With a `null` or empty collection `RunAsync` used to return without invoking `onCompleted` / `onCompletedAsync`. It now invokes it with the empty result, as it already did for an empty asynchronous source.
+
+**Migration:** a completion callback that announces the end of a job (a notification, a status update) now runs for empty jobs too; check `result.TotalMessages` if that is not wanted.
 
 **`BatchPublishResult.MessageIds` lists the messages sent, not the confirmed ones**
 

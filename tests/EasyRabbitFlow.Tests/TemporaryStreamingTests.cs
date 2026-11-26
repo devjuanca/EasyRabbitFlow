@@ -152,7 +152,7 @@ public class TemporaryStreamingTests
 
         var result = await sp.GetRequiredService<IRabbitFlowTemporary>().RunAsync(Source(),
             (_, _) => Task.CompletedTask,
-            onError: (_, _) => { messageErrors++; return Task.CompletedTask; }).WaitAsync(TestTimeout);
+            onError: (_, _, _) => { messageErrors++; return Task.CompletedTask; }).WaitAsync(TestTimeout);
 
         Assert.False(result.Success);
         Assert.False(result.SourceCompleted);
@@ -284,7 +284,7 @@ public class TemporaryStreamingTests
                 ? Task.FromException<string>(new InvalidOperationException("Handler failed"))
                 : Task.FromResult(message.Id),
             (snapshot, _) => { callback = snapshot; return Task.CompletedTask; },
-            onError: (message, _) => { errors.Add(message.Id); return Task.CompletedTask; }).WaitAsync(TestTimeout);
+            onError: (message, _, _) => { errors.Add(message.Id); return Task.CompletedTask; }).WaitAsync(TestTimeout);
 
         Assert.Same(result, callback);
         Assert.True(result.SourceCompleted);
@@ -310,7 +310,7 @@ public class TemporaryStreamingTests
 
         var result = await sp.GetRequiredService<IRabbitFlowTemporary>().RunAsync(Source(),
             (_, _) => Task.CompletedTask,
-            onError: (message, _) => { errors.Add(message.Id); return Task.CompletedTask; }).WaitAsync(TestTimeout);
+            onError: (message, _, _) => { errors.Add(message.Id); return Task.CompletedTask; }).WaitAsync(TestTimeout);
         Assert.True(result.SourceCompleted);
         Assert.False(result.Success);
         Assert.Equal(3, result.TotalMessages);

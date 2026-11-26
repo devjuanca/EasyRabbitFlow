@@ -91,7 +91,7 @@ public sealed class WebhookIngestPipeline : BackgroundService
                 var result = await _temporary.RunAsync(
                     ReadSessionAsync(sessionEndsUtc, stoppingToken),
                     onMessageReceived: HandleAsync,
-                    onError: (evt, _) =>
+                    onError: (evt, _, _) =>
                     {
                         // The event was acknowledged before its handler ran, so this is the last place to
                         // persist or alert on it. The sample only logs.

@@ -213,6 +213,11 @@ namespace EasyRabbitFlow.Settings
         Completion,
         ConnectionLost,
         /// <summary>An asynchronous source failed while enumerating or disposing its enumerator.</summary>
-        Enumeration
+        Enumeration,
+        /// <summary>
+        /// The run could not start: the broker connection, the channel or the temporary queue could not be set up.
+        /// No handler was invoked.
+        /// </summary>
+        Setup
     }
 }

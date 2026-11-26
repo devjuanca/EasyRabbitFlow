@@ -77,9 +77,9 @@ public static class ThumbnailsModule
                         runResult.ProcessedMessages, runResult.FailedMessages, runResult.Results.Count);
                     return Task.CompletedTask;
                 },
-                onError: (job, errorCt) =>
+                onError: (job, error, errorCt) =>
                 {
-                    logger.LogWarning("[Thumbnail] Failed to resize {Url}", job.ImageUrl);
+                    logger.LogWarning("[Thumbnail] Failed to resize {Url} at {Stage}: {Reason}", job.ImageUrl, error.Stage, error.Message);
                     return Task.CompletedTask;
                 },
                 options: new RunTemporaryOptions
@@ -141,9 +141,9 @@ public static class ThumbnailsModule
                         "[Thumbnail-FaF] Background batch finished. Total={Total}, Errors={Errors}",
                         runResult.ProcessedMessages, runResult.FailedMessages);
                 },
-                onError: (job, errorCt) =>
+                onError: (job, error, errorCt) =>
                 {
-                    logger.LogWarning("[Thumbnail-FaF] Failed to resize {Url}", job.ImageUrl);
+                    logger.LogWarning("[Thumbnail-FaF] Failed to resize {Url} at {Stage}: {Reason}", job.ImageUrl, error.Stage, error.Message);
                     return Task.CompletedTask;
                 },
                 options: new RunTemporaryOptions

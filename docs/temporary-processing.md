@@ -100,7 +100,8 @@ the producer must complete its writer. There is no inactivity timeout, session r
   An element pulled from the source but not yet published when the run is interrupted is counted in
   `TotalMessages` and reported as failed, never silently dropped.
 - An empty asynchronous source completes successfully and invokes the completion callback once. A null
-  asynchronous source throws `ArgumentNullException`. The existing empty/null collection behavior is unchanged.
+  asynchronous source throws `ArgumentNullException`. A `null` or empty collection also completes and invokes the
+  completion callback (v9.0.0).
 - Publication is sequential and completed handler tasks are released. `PrefetchCount` limits consumer
   processing, not the producer's broker backlog: without `MaxInFlightMessages` (below) the temporary
   queue absorbs the whole source at publish speed. Results and error details are retained in memory;
@@ -195,7 +196,7 @@ See the runnable [webhook ingest sample](../sample/RabbitFlowSample/Samples/Webh
 
 ### Error Handling with `onError`
 
-The `onError` callback is invoked whenever a message fails to publish or fails during processing (timeout, cancellation, or exception). Use it to decide what to do with failed messages — log them, persist them, or republish to another queue:
+The `onError` callback is invoked whenever a message fails to publish or fails during processing (timeout, cancellation, or exception). It receives the failed message, the `TemporaryRunError` that says **at which stage and why** it failed (v9.0.0), and a `CancellationToken`. Use it to decide what to do with failed messages — log them, persist them, or republish to another queue:
 
 ```csharp
 TemporaryRunResult run = await _temporary.RunAsync(
@@ -208,8 +209,11 @@ TemporaryRunResult run = await _temporary.RunAsync(
     {
         Console.WriteLine($"Done! Processed: {run.ProcessedMessages}, Errors: {run.FailedMessages}");
     },
-    onError: async (failedInvoice, ct) =>
+    onError: async (failedInvoice, error, ct) =>
     {
+        // error.Stage: Publish, Process, Timeout or Cancellation; error.Message and error.ExceptionType say why.
+        _logger.LogWarning("Invoice {Id} failed at {Stage}: {Reason}", failedInvoice.Id, error.Stage, error.Message);
+
         // Store the failed message for later retry or manual review
         await _failedMessageStore.SaveAsync(failedInvoice, ct);
 
@@ -233,6 +237,28 @@ if (!run.Success)
 ```
 
 > **Note:** If `onError` itself throws, the exception is caught and logged internally — it will not break the batch processing flow.
+
+The error handed to `onError` is the same object the run's `Errors` list reports for that message. Errors that have no
+message to hand over do not invoke it: a payload that cannot be deserialized, a failed source (`Enumeration`), a run that
+could not start (`Setup`).
+
+> **Changed in v9.0.0 (breaking).** The callback used to be `(message, cancellationToken)`. Add the middle parameter:
+> `onError: (message, error, ct) => ...`, or `(message, _, ct)` if you do not need it.
+
+### When the run cannot start
+
+`RunAsync` does not throw when the broker cannot be reached or the temporary queue cannot be created (v9.0.0; earlier
+versions threw the connection exception). It returns a result like any other run, and the completion callback is
+invoked with it:
+
+- `Success` is `false` and `Errors` holds one entry with stage `Setup` (or `Cancellation` / `Timeout` when the caller's
+  token or `RunTimeout` ended the attempt) carrying the exception's type and message.
+- A collection run reports every message as failed (`TotalMessages` = `FailedMessages` = the collection's size); an
+  asynchronous source is not read at all (`TotalMessages = 0`, `SourceCompleted = false`).
+- No handler runs and `onError` is not invoked: there is nothing to say about an individual message.
+
+Invalid arguments still throw: a `null` handler, a `null` asynchronous source, or `MaxInFlightMessages` below
+`PrefetchCount`.
 
 ### Async Completion Callback
 
@@ -266,7 +292,7 @@ Picking which overload to use:
 
 Both overloads coexist. The completion callback receives the same `TemporaryRunResult` that `RunAsync` returns, so it has access to the full counters, `CorrelationId`, `QueueName`, `Duration`, `Success`, and `Errors` — not just the processed/failed counts. (One exception: if the completion callback itself throws, `RunAsync` returns a rebuilt result that additionally carries a `Completion`-stage error entry the callback never saw.)
 
-Note that with a `null` or empty `messages` collection, `RunAsync` returns `TemporaryRunResult.Empty` immediately and **no callback is invoked** — including `onCompleted` / `onCompletedAsync`.
+With a `null` or empty `messages` collection, `RunAsync` returns an empty result immediately, without touching the broker, and **invokes the completion callback with it** (v9.0.0) — the same as an empty asynchronous source. Earlier versions returned without invoking any callback, so a completion callback that announces the end of a job now runs for an empty job too.
 
 ### With Result Collection
 
@@ -284,7 +310,7 @@ TemporaryRunResult<InvoiceResult> run = await _temporary.RunAsync<Invoice, Invoi
         Console.WriteLine($"Processed {run.ProcessedMessages} invoices, collected {run.Results.Count} results");
         await SaveResultsAsync(run.Results);
     },
-    onError: async (failedInvoice, ct) =>
+    onError: async (failedInvoice, error, ct) =>
     {
         await _failedMessageStore.SaveAsync(failedInvoice, ct);
     });
@@ -444,7 +470,7 @@ How it is called:
   token: a call already running is waited for at most five seconds and can finish later if it ignores cancellation.
   Stored terminal states should reject subsequent progress updates.
 - Reporting starts with the run (before publishing), so a long asynchronous source is observable while it is still
-  being read. A `null` or empty collection returns immediately and reports nothing.
+  being read. A `null` or empty collection returns immediately and reports no progress.
 
 `OnProgress = null` (default) starts no timer and adds no overhead.
 
@@ -478,7 +504,7 @@ How it is called:
 `TemporaryRunResult` exposes `TotalMessages`, `PublishedMessages`, `ProcessedMessages`,
 `SucceededMessages`, `FailedMessages`, `SourceCompleted`, `Success`, `StartedUtc`, `CompletedUtc`, `Duration`, and `Errors`. `RunTemporaryOptions` exposes `PrefetchCount`, `Timeout`, `RunTimeout`, `MaxInFlightMessages`, `OnProgress`, `ProgressInterval`, `QueuePrefixName`, `CorrelationId` and `TracingMode`. Each entry in
 `Errors` records the run stage where the failure happened (`Publish`, `Deserialize`, `Process`,
-`Timeout`, `Cancellation`, `Completion`, `ConnectionLost`, `Enumeration`); publish-stage errors also carry the `MessageIndex`
+`Timeout`, `Cancellation`, `Completion`, `ConnectionLost`, `Enumeration`, `Setup`); publish-stage errors also carry the `MessageIndex`
 of the failed input message. The `RunAsync<T, TResult>` overload returns
 `TemporaryRunResult<TResult>`, adding a `Results` collection with the values returned by
 successful handlers. You can still ignore the returned task result in fire-and-forget flows

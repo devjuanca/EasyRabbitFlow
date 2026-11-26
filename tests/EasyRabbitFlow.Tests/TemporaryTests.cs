@@ -101,6 +101,144 @@ public class TemporaryTests
     }
 
     [Fact]
+    public async Task RunAsync_EmptyOrNullList_InvokesTheCompletionCallback_OnEveryCollectionOverload()
+    {
+        var sp = _fixture.BuildServiceProvider();
+        var temporary = sp.GetRequiredService<IRabbitFlowTemporary>();
+        var empty = new List<TestEvent>();
+
+        TemporaryRunResult? fromSync = null;
+        TemporaryRunResult? fromAsync = null;
+        TemporaryRunResult<int>? fromResults = null;
+        TemporaryRunResult? fromNull = null;
+
+        var syncResult = await temporary.RunAsync(empty, (_, _) => Task.CompletedTask, onCompleted: r => fromSync = r);
+
+        var asyncResult = await temporary.RunAsync(empty, (_, _) => Task.CompletedTask, (r, _) =>
+        {
+            fromAsync = r;
+            return Task.CompletedTask;
+        });
+
+        var withResults = await temporary.RunAsync<TestEvent, int>(empty, (_, _) => Task.FromResult(1), (r, _) =>
+        {
+            fromResults = r;
+            return Task.CompletedTask;
+        });
+
+        var nullResult = await temporary.RunAsync((IReadOnlyList<TestEvent>)null!, (_, _) => Task.CompletedTask, onCompleted: r => fromNull = r);
+
+        Assert.Same(syncResult, fromSync);
+        Assert.Same(asyncResult, fromAsync);
+        Assert.Same(withResults, fromResults);
+        Assert.Same(nullResult, fromNull);
+        Assert.Equal(0, withResults.TotalMessages);
+        Assert.Empty(withResults.Results);
+        Assert.True(withResults.Success);
+        Assert.True(nullResult.Success);
+    }
+
+    [Fact]
+    public async Task RunAsync_EmptyList_CompletionCallbackThatThrows_IsReportedInTheResult_NotThrown()
+    {
+        var sp = _fixture.BuildServiceProvider();
+        var temporary = sp.GetRequiredService<IRabbitFlowTemporary>();
+
+        var result = await temporary.RunAsync(
+            new List<TestEvent>(),
+            (_, _) => Task.CompletedTask,
+            (_, _) => throw new InvalidOperationException("completion failed"));
+
+        Assert.Equal(0, result.TotalMessages);
+
+        var error = Assert.Single(result.Errors);
+        Assert.Equal(TemporaryRunErrorStage.Completion, error.Stage);
+        Assert.Equal("completion failed", error.Message);
+    }
+
+    [Fact]
+    public async Task RunAsync_OnError_ReceivesTheErrorThatFailedTheMessage()
+    {
+        var sp = _fixture.BuildServiceProvider();
+        var temporary = sp.GetRequiredService<IRabbitFlowTemporary>();
+        var seen = new System.Collections.Concurrent.ConcurrentDictionary<string, TemporaryRunError>();
+
+        var result = await temporary.RunAsync(
+            new List<TestEvent> { new() { Id = "ok" }, new() { Id = "throws" }, new() { Id = "slow" } },
+            async (msg, ct) =>
+            {
+                if (msg.Id == "throws") throw new InvalidOperationException("boom");
+                if (msg.Id == "slow") await Task.Delay(TimeSpan.FromSeconds(30), ct);
+            },
+            onError: (msg, error, _) =>
+            {
+                seen[msg.Id] = error;
+                return Task.CompletedTask;
+            },
+            options: new RunTemporaryOptions { Timeout = TimeSpan.FromMilliseconds(500), PrefetchCount = 3 });
+
+        Assert.Equal(2, result.FailedMessages);
+        Assert.Equal(2, seen.Count);
+
+        Assert.Equal(TemporaryRunErrorStage.Process, seen["throws"].Stage);
+        Assert.Equal("boom", seen["throws"].Message);
+        Assert.Equal(nameof(InvalidOperationException), seen["throws"].ExceptionType);
+
+        Assert.Equal(TemporaryRunErrorStage.Timeout, seen["slow"].Stage);
+
+        // The callback is handed the same errors the result reports.
+        Assert.Contains(seen["throws"], result.Errors);
+        Assert.Contains(seen["slow"], result.Errors);
+    }
+
+    [Fact]
+    public async Task RunAsync_BrokerThatCannotBeReached_ReturnsAFailedResult_AndCompletes_InsteadOfThrowing()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddRabbitFlow(cfg => cfg.ConfigureHost(h =>
+        {
+            h.Host = "127.0.0.1";
+            h.Port = 1; // nothing listens there
+        }));
+
+        await using var sp = services.BuildServiceProvider();
+        var temporary = sp.GetRequiredService<IRabbitFlowTemporary>();
+
+        var handled = 0;
+        TemporaryRunResult? completed = null;
+
+        var messages = Enumerable.Range(0, 3).Select(i => new TestEvent { Id = i.ToString() }).ToList();
+
+        var result = await temporary.RunAsync(
+            messages,
+            (_, _) => { Interlocked.Increment(ref handled); return Task.CompletedTask; },
+            onCompleted: r => completed = r).WaitAsync(TimeSpan.FromSeconds(60));
+
+        Assert.Same(result, completed);
+        Assert.False(result.Success);
+        Assert.Equal(3, result.TotalMessages);
+        Assert.Equal(3, result.FailedMessages);
+        Assert.Equal(0, result.PublishedMessages);
+        Assert.Equal(0, handled);
+        Assert.Equal(TemporaryRunErrorStage.Setup, Assert.Single(result.Errors).Stage);
+
+        async IAsyncEnumerable<TestEvent> Source()
+        {
+            yield return new TestEvent { Id = "never-pulled" };
+            await Task.CompletedTask;
+        }
+
+        // An asynchronous source is not touched when the run cannot start.
+        var streamed = await temporary.RunAsync(Source(), (_, _) => Task.CompletedTask).WaitAsync(TimeSpan.FromSeconds(60));
+
+        Assert.False(streamed.Success);
+        Assert.Equal(0, streamed.TotalMessages);
+        Assert.False(streamed.SourceCompleted);
+        Assert.Equal(TemporaryRunErrorStage.Setup, Assert.Single(streamed.Errors).Stage);
+    }
+
+    [Fact]
     public async Task RunAsync_CountsEachMessageOnce_InTheProcessedMetric()
     {
         var sp = _fixture.BuildServiceProvider();
@@ -367,7 +505,7 @@ public class TemporaryTests
                 await Task.CompletedTask;
             },
             onCompleted: _ => { },
-            onError: async (msg, ct) =>
+            onError: async (msg, error, ct) =>
             {
                 lock (failedMessages) { failedMessages.Add(msg); }
                 await Task.CompletedTask;
@@ -405,7 +543,7 @@ public class TemporaryTests
             {
                 await Task.Delay(TimeSpan.FromSeconds(5), ct);
             },
-            onError: async (msg, ct) =>
+            onError: async (msg, error, ct) =>
             {
                 lock (failedMessages) { failedMessages.Add(msg); }
                 await Task.CompletedTask;
@@ -453,7 +591,7 @@ public class TemporaryTests
                 await Task.CompletedTask;
             },
             onCompleted: r => { completedTotal = r.ProcessedMessages; completedErrors = r.FailedMessages; },
-            onError: async (msg, ct) =>
+            onError: async (msg, error, ct) =>
             {
                 lock (failedMessages) 
                 { 
@@ -503,7 +641,7 @@ public class TemporaryTests
                 collectedResults.AddRange(runResult.Results);
                 await Task.CompletedTask;
             },
-            onError: async (msg, ct) =>
+            onError: async (msg, error, ct) =>
             {
                 lock (failedMessages) { failedMessages.Add(msg); }
                 await Task.CompletedTask;
@@ -573,7 +711,7 @@ public class TemporaryTests
                 lock (received) { received.Add(msg.Id); }
                 await Task.CompletedTask;
             },
-            onError: (msg, ct) =>
+            onError: (msg, error, ct) =>
             {
                 lock (failedMessages) { failedMessages.Add(msg); }
                 return Task.CompletedTask;

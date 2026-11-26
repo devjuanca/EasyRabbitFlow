@@ -280,7 +280,7 @@ public class TemporaryTracingTests
                 if (msg.Id == "throws") throw new InvalidOperationException("boom");
                 if (msg.Id == "slow") await Task.Delay(TimeSpan.FromSeconds(30), ct);
             },
-            onError: (msg, _) =>
+            onError: (msg, _, _) =>
             {
                 onErrorSpans[msg.Id] = Activity.Current!.SpanId;
                 return Task.CompletedTask;

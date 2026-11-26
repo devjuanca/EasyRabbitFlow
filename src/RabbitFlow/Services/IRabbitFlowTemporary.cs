@@ -30,7 +30,7 @@ namespace EasyRabbitFlow.Services
             IAsyncEnumerable<T> messages,
             Func<T, CancellationToken, Task> onMessageReceived,
             Action<TemporaryRunResult>? onCompleted = null,
-            Func<T, CancellationToken, Task>? onError = null,
+            Func<T, TemporaryRunError, CancellationToken, Task>? onError = null,
             RunTemporaryOptions? options = null,
             CancellationToken cancellationToken = default) where T : class;
 
@@ -42,7 +42,7 @@ namespace EasyRabbitFlow.Services
             IAsyncEnumerable<T> messages,
             Func<T, CancellationToken, Task> onMessageReceived,
             Func<TemporaryRunResult, CancellationToken, Task> onCompletedAsync,
-            Func<T, CancellationToken, Task>? onError = null,
+            Func<T, TemporaryRunError, CancellationToken, Task>? onError = null,
             RunTemporaryOptions? options = null,
             CancellationToken cancellationToken = default) where T : class;
 
@@ -54,7 +54,7 @@ namespace EasyRabbitFlow.Services
             IAsyncEnumerable<T> messages,
             Func<T, CancellationToken, Task<TResult>> onMessageReceived,
             Func<TemporaryRunResult<TResult>, CancellationToken, Task> onCompletedAsync,
-            Func<T, CancellationToken, Task>? onError = null,
+            Func<T, TemporaryRunError, CancellationToken, Task>? onError = null,
             RunTemporaryOptions? options = null,
             CancellationToken cancellationToken = default) where T : class;
 
@@ -76,7 +76,7 @@ namespace EasyRabbitFlow.Services
         /// </param>
         /// <param name="onError">
         /// An optional asynchronous callback executed when a message fails to publish or fails during processing (due to timeout, cancellation, or exception).
-        /// Receives the failed message and a <see cref="CancellationToken"/>.
+        /// Receives the failed message, the <see cref="TemporaryRunError"/> that says at which stage and why it failed, and a <see cref="CancellationToken"/>.
         /// Use this to decide what to do with failed messages — e.g., log them, store them in a persistence layer, or republish to another queue.
         /// <br/>
         /// If not provided, errors are only logged internally.
@@ -106,7 +106,7 @@ namespace EasyRabbitFlow.Services
             IReadOnlyList<T> messages,
             Func<T, CancellationToken, Task> onMessageReceived,
             Action<TemporaryRunResult>? onCompleted = null,
-            Func<T, CancellationToken, Task>? onError = null,
+            Func<T, TemporaryRunError, CancellationToken, Task>? onError = null,
             RunTemporaryOptions? options = null,
             CancellationToken cancellationToken = default) where T : class;
 
@@ -131,7 +131,7 @@ namespace EasyRabbitFlow.Services
         /// </param>
         /// <param name="onError">
         /// An optional asynchronous callback executed when a message fails to publish or fails during processing (due to timeout, cancellation, or exception).
-        /// Receives the failed message and a <see cref="CancellationToken"/>.
+        /// Receives the failed message, the <see cref="TemporaryRunError"/> that says at which stage and why it failed, and a <see cref="CancellationToken"/>.
         /// Use this to decide what to do with failed messages — e.g., log them, store them in a persistence layer, or republish to another queue.
         /// <br/>
         /// If not provided, errors are only logged internally.
@@ -143,7 +143,7 @@ namespace EasyRabbitFlow.Services
             IReadOnlyList<T> messages,
             Func<T, CancellationToken, Task> onMessageReceived,
             Func<TemporaryRunResult, CancellationToken, Task> onCompletedAsync,
-            Func<T, CancellationToken, Task>? onError = null,
+            Func<T, TemporaryRunError, CancellationToken, Task>? onError = null,
             RunTemporaryOptions? options = null,
             CancellationToken cancellationToken = default) where T : class;
 
@@ -168,7 +168,7 @@ namespace EasyRabbitFlow.Services
         /// </param>
         /// <param name="onError">
         /// An optional asynchronous callback executed when a message fails to publish or fails during processing (due to timeout, cancellation, or exception).
-        /// Receives the failed message and a <see cref="CancellationToken"/>.
+        /// Receives the failed message, the <see cref="TemporaryRunError"/> that says at which stage and why it failed, and a <see cref="CancellationToken"/>.
         /// Use this to decide what to do with failed messages — e.g., log them, store them in a persistence layer, or republish to another queue.
         /// <br/>
         /// If not provided, errors are only logged internally.
@@ -180,7 +180,7 @@ namespace EasyRabbitFlow.Services
             IReadOnlyList<T> messages,
             Func<T, CancellationToken, Task<TResult>> onMessageReceived,
             Func<TemporaryRunResult<TResult>, CancellationToken, Task> onCompletedAsync,
-            Func<T, CancellationToken, Task>? onError = null,
+            Func<T, TemporaryRunError, CancellationToken, Task>? onError = null,
             RunTemporaryOptions? options = null,
             CancellationToken cancellationToken = default) where T : class;
     }
@@ -206,7 +206,7 @@ namespace EasyRabbitFlow.Services
             IReadOnlyList<T> messages,
             Func<T, CancellationToken, Task> onMessageReceived,
             Action<TemporaryRunResult>? onCompleted = null,
-            Func<T, CancellationToken, Task>? onError = null,
+            Func<T, TemporaryRunError, CancellationToken, Task>? onError = null,
             RunTemporaryOptions? options = null,
             CancellationToken cancellationToken = default) where T : class
         {
@@ -223,7 +223,7 @@ namespace EasyRabbitFlow.Services
             IReadOnlyList<T> messages,
             Func<T, CancellationToken, Task> onMessageReceived,
             Func<TemporaryRunResult, CancellationToken, Task> onCompletedAsync,
-            Func<T, CancellationToken, Task>? onError = null,
+            Func<T, TemporaryRunError, CancellationToken, Task>? onError = null,
             RunTemporaryOptions? options = null,
             CancellationToken cancellationToken = default) where T : class
         {
@@ -245,7 +245,7 @@ namespace EasyRabbitFlow.Services
                IReadOnlyList<T> messages,
                Func<T, CancellationToken, Task<TResult>> onMessageReceived,
                Func<TemporaryRunResult<TResult>, CancellationToken, Task> onCompletedAsync,
-               Func<T, CancellationToken, Task>? onError = null,
+               Func<T, TemporaryRunError, CancellationToken, Task>? onError = null,
                RunTemporaryOptions? options = null,
                CancellationToken cancellationToken = default) where T : class
         {
@@ -263,7 +263,7 @@ namespace EasyRabbitFlow.Services
             IAsyncEnumerable<T> messages,
             Func<T, CancellationToken, Task> onMessageReceived,
             Action<TemporaryRunResult>? onCompleted = null,
-            Func<T, CancellationToken, Task>? onError = null,
+            Func<T, TemporaryRunError, CancellationToken, Task>? onError = null,
             RunTemporaryOptions? options = null,
             CancellationToken cancellationToken = default) where T : class
             => RunAsync(messages, onMessageReceived, (result, _) =>
@@ -276,7 +276,7 @@ namespace EasyRabbitFlow.Services
             IAsyncEnumerable<T> messages,
             Func<T, CancellationToken, Task> onMessageReceived,
             Func<TemporaryRunResult, CancellationToken, Task> onCompletedAsync,
-            Func<T, CancellationToken, Task>? onError = null,
+            Func<T, TemporaryRunError, CancellationToken, Task>? onError = null,
             RunTemporaryOptions? options = null,
             CancellationToken cancellationToken = default) where T : class
         {
@@ -298,7 +298,7 @@ namespace EasyRabbitFlow.Services
             IAsyncEnumerable<T> messages,
             Func<T, CancellationToken, Task<TResult>> onMessageReceived,
             Func<TemporaryRunResult<TResult>, CancellationToken, Task> onCompletedAsync,
-            Func<T, CancellationToken, Task>? onError = null,
+            Func<T, TemporaryRunError, CancellationToken, Task>? onError = null,
             RunTemporaryOptions? options = null,
             CancellationToken cancellationToken = default) where T : class
             => RunCoreAsync(messages, onMessageReceived, true, onCompletedAsync, onError, options, cancellationToken);
@@ -308,14 +308,18 @@ namespace EasyRabbitFlow.Services
             Func<T, CancellationToken, Task<TResult>> onMessageReceived,
             bool collectResults,
             Func<TemporaryRunResult<TResult>, CancellationToken, Task> onCompletedAsync,
-            Func<T, CancellationToken, Task>? onError,
+            Func<T, TemporaryRunError, CancellationToken, Task>? onError,
             RunTemporaryOptions? options,
             CancellationToken cancellationToken) where T : class
         {
+            if (onMessageReceived is null) throw new ArgumentNullException(nameof(onMessageReceived));
+            if (onCompletedAsync is null) throw new ArgumentNullException(nameof(onCompletedAsync));
             options ??= new RunTemporaryOptions();
             if (messages is null || messages.Count == 0)
             {
-                return Task.FromResult(TemporaryRunResult<TResult>.Empty(options.CorrelationId, DateTime.UtcNow));
+                // Nothing to process is still a finished run: the completion callback receives its (empty) result,
+                // as it does for an empty asynchronous source.
+                return CompleteWithoutRunningAsync(0, options.CorrelationId, null, DateTime.UtcNow, null, null, onCompletedAsync, cancellationToken);
             }
 
             return RunCoreAsync(EnumerateList(messages), onMessageReceived, collectResults,
@@ -334,7 +338,7 @@ namespace EasyRabbitFlow.Services
             Func<T, CancellationToken, Task<TResult>> onMessageReceived,
             bool collectResults,
             Func<TemporaryRunResult<TResult>, CancellationToken, Task> onCompletedAsync,
-            Func<T, CancellationToken, Task>? onError,
+            Func<T, TemporaryRunError, CancellationToken, Task>? onError,
             RunTemporaryOptions? options,
             CancellationToken cancellationToken,
             int? knownCount = null) where T : class
@@ -409,22 +413,62 @@ namespace EasyRabbitFlow.Services
             using var producerCts = CancellationTokenSource.CreateLinkedTokenSource(effectiveCt, stopCts.Token);
             var producerCt = producerCts.Token;
 
-            using var connection = await _connectionFactory.CreateConnectionAsync($"{_queue}", effectiveCt);
-
-            using var channel = await connection.CreateChannelAsync(cancellationToken: effectiveCt);
-
-            var maxMessages = knownCount ?? 0;
-            var producerFinished = 0;
-            var sourceCompleted = false;
-
             // Declared classic explicitly: a temporary queue is exclusive and non-durable, which only a classic queue
             // can be. Brokers with default_queue_type = quorum already fall back to classic for such declarations,
             // but stating it keeps the type under the library's control instead of the broker's default.
             var temporaryQueueArgs = new Dictionary<string, object?> { ["x-queue-type"] = QueueType.Classic.ToArgument() };
 
-            await channel.QueueDeclareAsync(_queue, durable: false, exclusive: true, autoDelete: true, arguments: temporaryQueueArgs, cancellationToken: effectiveCt);
+            // A run that cannot start is an outcome like any other: it is reported in the result and to the completion
+            // callback instead of being thrown at the caller.
+            Task<TemporaryRunResult<TResult>> FailSetupAsync(Exception error)
+            {
+                var stage = cancellationToken.IsCancellationRequested ? TemporaryRunErrorStage.Cancellation
+                    : runTimeoutCts != null && runTimeoutCts.IsCancellationRequested ? TemporaryRunErrorStage.Timeout
+                    : TemporaryRunErrorStage.Setup;
 
-            await channel.BasicQosAsync(prefetchSize: 0, prefetchCount: prefetchCount, global: false, cancellationToken: effectiveCt);
+                _logger.LogError(error, "[RABBIT-FLOW]: The temporary run could not be set up; no message was processed. CorrelationId: {correlationId}", correlationId);
+
+                var total = knownCount ?? 0;
+
+                if (total > 0)
+                {
+                    RabbitFlowDiagnostics.TemporaryProcessedMessages.Add(total, destinationTag, failureTag);
+                }
+
+                return CompleteWithoutRunningAsync(total, correlationId, _queue, startedUtc,
+                    TemporaryRunError.FromException(stage, error, _queue), knownCount.HasValue ? (bool?)null : false, onCompletedAsync, cancellationToken);
+            }
+
+            IConnection? setupConnection = null;
+
+            IChannel? setupChannel = null;
+
+            try
+            {
+                setupConnection = await _connectionFactory.CreateConnectionAsync($"{_queue}", effectiveCt);
+
+                setupChannel = await setupConnection.CreateChannelAsync(cancellationToken: effectiveCt);
+
+                await setupChannel.QueueDeclareAsync(_queue, durable: false, exclusive: true, autoDelete: true, arguments: temporaryQueueArgs, cancellationToken: effectiveCt);
+
+                await setupChannel.BasicQosAsync(prefetchSize: 0, prefetchCount: prefetchCount, global: false, cancellationToken: effectiveCt);
+            }
+            catch (Exception ex)
+            {
+                try { setupChannel?.Dispose(); } catch { }
+
+                try { setupConnection?.Dispose(); } catch { }
+
+                return await FailSetupAsync(ex).ConfigureAwait(false);
+            }
+
+            using var connection = setupConnection!;
+
+            using var channel = setupChannel!;
+
+            var maxMessages = knownCount ?? 0;
+            var producerFinished = 0;
+            var sourceCompleted = false;
 
             var published = 0;
 
@@ -620,45 +664,50 @@ namespace EasyRabbitFlow.Services
                             // throws the base type, and that is a timeout as well.
                             catch (OperationCanceledException) when (timeoutCts != null && timeoutCts.Token.IsCancellationRequested)
                             {
-                                runErrors.Enqueue(TemporaryRunError.FromMessage(TemporaryRunErrorStage.Timeout, $"Message processing timed out after {timeout}.", _queue, ea.DeliveryTag));
+                                var runError = TemporaryRunError.FromMessage(TemporaryRunErrorStage.Timeout, $"Message processing timed out after {timeout}.", _queue, ea.DeliveryTag);
+                                runErrors.Enqueue(runError);
                                 // Per-message outcomes of a run are Warnings: the run's result reports them; an Error is
                                 // reserved for a handler that throws.
                                 _logger.LogWarning("[RABBIT-FLOW]: Message processing timed out after {Timeout}. CorrelationId: {correlationId}", timeout, correlationId);
                                 RabbitFlowDiagnostics.RecordFailure(activity, new TimeoutException($"Message processing timed out after {timeout}."));
-                                await InvokeOnErrorAsync(onError, message, cancellationToken, _logger, correlationId);
+                                await InvokeOnErrorAsync(onError, message, runError, cancellationToken, _logger, correlationId);
                                 CompleteProcessed(false);
                             }
                             catch (OperationCanceledException) when (runTimeoutCts != null && runTimeoutCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
                             {
-                                runErrors.Enqueue(TemporaryRunError.FromMessage(TemporaryRunErrorStage.Timeout, $"Message processing was canceled because the run timed out after {options.RunTimeout}.", _queue, ea.DeliveryTag));
+                                var runError = TemporaryRunError.FromMessage(TemporaryRunErrorStage.Timeout, $"Message processing was canceled because the run timed out after {options.RunTimeout}.", _queue, ea.DeliveryTag);
+                                runErrors.Enqueue(runError);
                                 _logger.LogWarning("[RABBIT-FLOW]: Message processing was canceled because the run timed out after {RunTimeout}. CorrelationId: {correlationId}", options.RunTimeout, correlationId);
                                 RabbitFlowDiagnostics.RecordFailure(activity, new TimeoutException($"Message processing was canceled because the run timed out after {options.RunTimeout}."));
-                                await InvokeOnErrorAsync(onError, message, CancellationToken.None, _logger, correlationId);
+                                await InvokeOnErrorAsync(onError, message, runError, CancellationToken.None, _logger, correlationId);
                                 CompleteProcessed(false);
                             }
                             catch (TaskCanceledException ex) when (cancellationToken.IsCancellationRequested)
                             {
-                                runErrors.Enqueue(TemporaryRunError.FromMessage(TemporaryRunErrorStage.Cancellation, "Message processing was canceled by main Cancellation Token.", _queue, ea.DeliveryTag));
+                                var runError = TemporaryRunError.FromMessage(TemporaryRunErrorStage.Cancellation, "Message processing was canceled by main Cancellation Token.", _queue, ea.DeliveryTag);
+                                runErrors.Enqueue(runError);
                                 _logger.LogWarning("[RABBIT-FLOW]: Message processing was canceled by main Cancellation Token. CorrelationId: {correlationId}", correlationId);
                                 // A canceled message counts as failed in the run result, so its span says the same.
                                 RabbitFlowDiagnostics.RecordFailure(activity, ex);
-                                await InvokeOnErrorAsync(onError, message, CancellationToken.None, _logger, correlationId);
+                                await InvokeOnErrorAsync(onError, message, runError, CancellationToken.None, _logger, correlationId);
                                 CompleteProcessed(false);
                             }
                             catch (OperationCanceledException ex) when (cancellationToken.IsCancellationRequested)
                             {
-                                runErrors.Enqueue(TemporaryRunError.FromMessage(TemporaryRunErrorStage.Cancellation, "Message processing was canceled.", _queue, ea.DeliveryTag));
+                                var runError = TemporaryRunError.FromMessage(TemporaryRunErrorStage.Cancellation, "Message processing was canceled.", _queue, ea.DeliveryTag);
+                                runErrors.Enqueue(runError);
                                 _logger.LogWarning("[RABBIT-FLOW]: Message processing was canceled. CorrelationId: {correlationId}", correlationId);
                                 RabbitFlowDiagnostics.RecordFailure(activity, ex);
-                                await InvokeOnErrorAsync(onError, message, CancellationToken.None, _logger, correlationId);
+                                await InvokeOnErrorAsync(onError, message, runError, CancellationToken.None, _logger, correlationId);
                                 CompleteProcessed(false);
                             }
                             catch (Exception ex)
                             {
-                                runErrors.Enqueue(TemporaryRunError.FromException(TemporaryRunErrorStage.Process, ex, _queue, ea.DeliveryTag));
+                                var runError = TemporaryRunError.FromException(TemporaryRunErrorStage.Process, ex, _queue, ea.DeliveryTag);
+                                runErrors.Enqueue(runError);
                                 _logger.LogError(ex, "[RABBIT-FLOW]: Error while processing the message. CorrelationId: {correlationId}", correlationId);
                                 RabbitFlowDiagnostics.RecordFailure(activity, ex);
-                                await InvokeOnErrorAsync(onError, message, cancellationToken, _logger, correlationId);
+                                await InvokeOnErrorAsync(onError, message, runError, cancellationToken, _logger, correlationId);
                                 CompleteProcessed(false);
                             }
                         }
@@ -701,7 +750,16 @@ namespace EasyRabbitFlow.Services
                 }
             };
 
-            var consumerTag = await channel.BasicConsumeAsync(_queue, autoAck: false, consumer, cancellationToken: effectiveCt);
+            string consumerTag;
+
+            try
+            {
+                consumerTag = await channel.BasicConsumeAsync(_queue, autoAck: false, consumer, cancellationToken: effectiveCt);
+            }
+            catch (Exception ex)
+            {
+                return await FailSetupAsync(ex).ConfigureAwait(false);
+            }
 
             // Progress reporting runs beside the run, never inside a handler, and starts before publishing so a long
             // asynchronous source is observable while it is still being read. Canceled when the run starts closing.
@@ -750,9 +808,10 @@ namespace EasyRabbitFlow.Services
                         RabbitFlowDiagnostics.TemporaryProcessedMessages.Add(1, destinationTag, failureTag);
                         // Never published, so no handler will ever release this element's permit: do it here.
                         inFlight?.Release();
-                        runErrors.Enqueue(TemporaryRunError.FromException(TemporaryRunErrorStage.Publish, ex, _queue, messageIndex: index));
+                        var runError = TemporaryRunError.FromException(TemporaryRunErrorStage.Publish, ex, _queue, messageIndex: index);
+                        runErrors.Enqueue(runError);
                         _logger.LogError(ex, "[RABBIT-FLOW]: Error publishing message at index {index}. CorrelationId: {correlationId}", index, correlationId);
-                        await InvokeOnErrorAsync(onError, msg, cancellationToken, _logger, correlationId);
+                        await InvokeOnErrorAsync(onError, msg, runError, cancellationToken, _logger, correlationId);
                     }
                     index++;
                 }
@@ -905,6 +964,51 @@ namespace EasyRabbitFlow.Services
             return finalResult;
         }
 
+        // Ends a run in which no handler ran — no messages to begin with, or a broker that could not be reached — the
+        // way every run ends: the completion callback receives the result, and a failure of that callback is reported
+        // in the result instead of thrown.
+        private async Task<TemporaryRunResult<TResult>> CompleteWithoutRunningAsync<TResult>(
+            int totalMessages,
+            string? correlationId,
+            string? queueName,
+            DateTime startedUtc,
+            TemporaryRunError? error,
+            bool? sourceCompleted,
+            Func<TemporaryRunResult<TResult>, CancellationToken, Task> onCompletedAsync,
+            CancellationToken cancellationToken)
+        {
+            var errors = new List<TemporaryRunError>();
+
+            if (error != null)
+            {
+                errors.Add(error);
+            }
+
+            var completedUtc = DateTime.UtcNow;
+
+            TemporaryRunResult<TResult> Snapshot() => new TemporaryRunResult<TResult>(
+                totalMessages, 0, 0, 0, totalMessages,
+                correlationId, queueName, startedUtc, completedUtc,
+                errors.ToArray(), Array.Empty<TResult>(), sourceCompleted);
+
+            var result = Snapshot();
+
+            try
+            {
+                await onCompletedAsync(result, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                errors.Add(TemporaryRunError.FromException(TemporaryRunErrorStage.Completion, ex, queueName));
+
+                _logger.LogError(ex, "[RABBIT-FLOW]: Error in completion callback. CorrelationId: {correlationId}", correlationId);
+
+                result = Snapshot();
+            }
+
+            return result;
+        }
+
         // One call at a time: the next interval starts only after the previous call returns, so a slow callback
         // delays reporting instead of piling calls up. A failing callback is logged and never affects the run.
         private async Task ReportProgressAsync(
@@ -1024,7 +1128,7 @@ namespace EasyRabbitFlow.Services
             catch (Exception ex) { _logger.LogWarning(ex, "[RABBIT-FLOW]: Deferred source disposal failed."); }
         }
 
-        private static async Task InvokeOnErrorAsync<T>(Func<T, CancellationToken, Task>? onError, T message, CancellationToken cancellationToken, ILogger logger, string? correlationId)
+        private static async Task InvokeOnErrorAsync<T>(Func<T, TemporaryRunError, CancellationToken, Task>? onError, T message, TemporaryRunError error, CancellationToken cancellationToken, ILogger logger, string? correlationId)
         {
             if (onError is null)
             {
@@ -1033,7 +1137,7 @@ namespace EasyRabbitFlow.Services
 
             try
             {
-                await onError(message, cancellationToken).ConfigureAwait(false);
+                await onError(message, error, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
