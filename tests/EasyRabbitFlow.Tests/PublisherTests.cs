@@ -640,49 +640,6 @@ public class PublisherTests
         }
     }
 
-    [Fact]
-    public async Task PublishAsync_CancelledToken_WithDisposePublisherConnection_ReturnsAFailedResult_InsteadOfThrowing()
-    {
-        var queue = $"test-dispose-cancel-{Guid.NewGuid():N}";
-#pragma warning disable CS0618 // The option is deprecated but still supported.
-        await using var sp = (ServiceProvider)_fixture.BuildServiceProvider(settings =>
-            settings.ConfigurePublisher(options => options.DisposePublisherConnection = true));
-#pragma warning restore CS0618
-        var publisher = sp.GetRequiredService<IRabbitFlowPublisher>();
-        using var conn = await _fixture.CreateDirectConnectionAsync();
-        using var ch = await conn.CreateChannelAsync();
-        await ch.QueueDeclareAsync(queue, durable: true, exclusive: false, autoDelete: false);
-
-        try
-        {
-            // The token is cancelled by the time the publish is confirmed, so the connection is disposed
-            // (DisposePublisherConnection) with an already-cancelled token.
-            using var cts = new CancellationTokenSource();
-
-            var messages = new[] { new TestEvent { Id = "a" }, new TestEvent { Id = "b" } };
-
-            var batch = await publisher.PublishBatchAsync(messages, queue, EasyRabbitFlow.Settings.ChannelMode.Confirm,
-                messageIdSelector: m =>
-                {
-                    if (m.Id == "b") cts.Cancel();
-                    return m.Id;
-                }, cancellationToken: cts.Token);
-
-            Assert.False(batch.Success);
-
-            using var cancelled = new CancellationTokenSource();
-            cancelled.Cancel();
-
-            var single = await publisher.PublishAsync(new TestEvent { Id = "c" }, queue, cancellationToken: cancelled.Token);
-
-            Assert.False(single.Success);
-        }
-        finally
-        {
-            await ch.QueueDeleteAsync(queue);
-        }
-    }
-
     private static int GetPooledChannelCount(RabbitFlowPublisher publisher)
     {
         var field = typeof(RabbitFlowPublisher).GetField("pooledChannelCount", BindingFlags.Instance | BindingFlags.NonPublic);

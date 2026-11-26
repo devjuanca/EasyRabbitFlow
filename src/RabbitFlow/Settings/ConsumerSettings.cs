@@ -10,7 +10,7 @@ namespace EasyRabbitFlow.Settings
     /// Represents consumer-specific settings for a RabbitMQ consumer.
     /// This class provides configuration options such as queue name, 
     /// auto-acknowledgment behavior, message prefetch count, processing timeout, 
-    /// retry policy, and more for a specific consumer type.
+    /// and more for a specific consumer type.
     /// </summary>
     internal interface IConsumerSettingsBase
     {
@@ -39,8 +39,6 @@ namespace EasyRabbitFlow.Settings
         // The nested settings configured on this registration (null when the matching Configure... method was not
         // called). They live on the registration, not on the consumer type, so a consumer class registered for
         // several queues keeps one independent set per queue.
-        object? RetryPolicyInstance { get; }
-
         object? AutoGenerateInstance { get; }
 
         object? DeadLetterReprocessInstance { get; }
@@ -52,8 +50,6 @@ namespace EasyRabbitFlow.Settings
         private readonly IServiceCollection _services;
 
         private AutoGenerateSettings<TConsumer>? _autoGenerateSettings;
-
-        private RetryPolicy<TConsumer>? _retryPolicy;
 
         private DeadLetterReprocessSettings<TConsumer>? _deadLetterReprocessSettings;
 
@@ -74,8 +70,6 @@ namespace EasyRabbitFlow.Settings
 
             _services.AddTransient<TConsumer>();
         }
-
-        object? IConsumerSettingsBase.RetryPolicyInstance => _retryPolicy;
 
         object? IConsumerSettingsBase.AutoGenerateInstance => _autoGenerateSettings;
 
@@ -156,18 +150,18 @@ namespace EasyRabbitFlow.Settings
 
 
         /// <summary>
-        /// Gets or sets how long a single handler attempt may run before its <c>CancellationToken</c> is cancelled;
-        /// each in-process retry gets its own <see cref="Timeout"/>. Default is 30 seconds. A value <c>&lt;= 0</c>
+        /// Gets or sets how long the handler may run before its <c>CancellationToken</c> is cancelled.
+        /// Default is 30 seconds. A value <c>&lt;= 0</c>
         /// (e.g. <c>Timeout.InfiniteTimeSpan</c>) disables both the handler timeout and the stuck-handler watchdog.
         /// </summary>
         /// <remarks>
-        /// When <see cref="AutoGenerate"/> is <c>true</c>, this value (together with the retry policy) drives the
+        /// When <see cref="AutoGenerate"/> is <c>true</c>, this value drives the
         /// queue's <c>x-consumer-timeout</c> argument, so the broker doesn't take the delivery back while it is
-        /// retried in process. An <c>x-consumer-timeout</c> in <c>AutoGenerateSettings.Args</c> replaces the derived
+        /// still being handled. An <c>x-consumer-timeout</c> in <c>AutoGenerateSettings.Args</c> replaces the derived
         /// value, so keep it at or above it; with <see cref="AutoGenerate"/> <c>false</c> nothing is declared and the
         /// queue needs the argument (or a <c>consumer-timeout</c> policy) set by whoever declares it.
-        /// The argument only takes effect when the queue is first created: changing <see cref="Timeout"/>,
-        /// <c>MaxRetryCount</c>, or <c>RetryInterval</c> on a queue that already exists does not update it (classic
+        /// The argument only takes effect when the queue is first created: changing <see cref="Timeout"/>
+        /// on a queue that already exists does not update it (classic
         /// queues on 3.x ignore the new value; quorum queues on 4.x reject it and the consumer adopts the existing
         /// queue with a warning) — delete and recreate the queue (or apply a <c>consumer-timeout</c> policy) to change it.
         /// The per-queue <c>x-consumer-timeout</c> override requires RabbitMQ 3.12+; on older brokers raise
@@ -196,32 +190,9 @@ namespace EasyRabbitFlow.Settings
         /// earlier keeps the queue flowing and lands the message in the dead-letter queue with its envelope. Only
         /// <b>quorum</b> queues carry the header; on
         /// classic queues there is no count, this setting has no effect, and the handler only sees
-        /// <c>RabbitFlowMessageContext.Redelivered</c>. The library's own in-process retries never requeue, so they
-        /// do not increase the count. <c>null</c> disables the check.
+        /// <c>RabbitFlowMessageContext.Redelivered</c>. <c>null</c> disables the check.
         /// </remarks>
         public int? MaxBrokerDeliveries { get; set; } = 5;
-
-        /// <summary>
-        /// Configures the in-process retry policy for the consumer: the handler is invoked again, in the same
-        /// delivery and while it stays unacknowledged, for transient failures.
-        /// </summary>
-        /// <remarks>
-        /// Deprecated: prefer <see cref="ConfigureDeadLetterReprocess"/>, which retries from the dead-letter queue on
-        /// a persistent counter without holding the original delivery open between cycles (without stretching the
-        /// broker's consumer timeout). Still fully functional; scheduled for removal in the next major version.
-        /// </remarks>
-        /// <param name="settings">An action to configure the retry policy.</param>
-        [Obsolete("In-process retries are deprecated in favour of the dead-letter reprocessor (ConfigureDeadLetterReprocess); they will be removed in the next major version.")]
-        public void ConfigureRetryPolicy(Action<RetryPolicy<TConsumer>> settings)
-        {
-            var retryPolicy = new RetryPolicy<TConsumer>();
-
-            settings.Invoke(retryPolicy);
-
-            _services.AddSingleton(retryPolicy);
-
-            _retryPolicy = retryPolicy;
-        }
 
 
         /// <summary>

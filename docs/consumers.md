@@ -55,7 +55,7 @@ cfg.AddConsumer<EmailConsumer>("email-queue", c =>
 | `QueueName` | string | *(set in constructor)* | Queue to consume from |
 | `ConsumerId` | string? | `null` | Custom connection ID (falls back to queue name) |
 | `PrefetchCount` | ushort | `1` | How many messages to prefetch. Also the **in-process concurrency limit** — at most this many handlers run at once. A value of `0` (AMQP "unlimited") is treated as `1`, with a `Warning` when the consumer starts: zero processing slots would leave it subscribed without handling anything (v9.0.0; earlier versions let it hang). |
-| `Timeout` | TimeSpan | `30s` | Handler timeout **per attempt** (each in-process retry gets its own); see [Choosing timeouts](#consumer-timeout). Also arms the [stuck-handler watchdog](#consumer-timeout); a non-positive value (e.g. `Timeout.InfiniteTimeSpan`) disables both. |
+| `Timeout` | TimeSpan | `30s` | Handler timeout; see [Choosing timeouts](#consumer-timeout). Also arms the [stuck-handler watchdog](#consumer-timeout); a non-positive value (e.g. `Timeout.InfiniteTimeSpan`) disables both. |
 | `MaxBrokerDeliveries` | int? | `5` | Give up on a message whose returns the **broker** has already counted this many times (`x-delivery-count`, **quorum queues only**): the handler is not invoked and the message is dead-lettered with its envelope as a permanent failure (`RabbitFlowPoisonMessageException`) — with `ExtendDeadletterMessage = false` it is rejected without requeue and reaches the dead-letter queue raw, with no envelope; the reprocessor **always parks it**, even with `FinalAction = Discard`. Stops a message that keeps coming back from blocking the head of the queue until the broker's `delivery-limit` (20) drops it raw. **What counts depends on the broker:** on RabbitMQ 4.0–4.2 every return (consumer timeout, closed channel or connection, requeue); from **4.3** only failed deliveries (crash, dropped connection) — consumer timeouts, cluster partitions and requeues raise `x-acquired-count` instead, which the guard does not read, so on 4.3+ a message that keeps exceeding the broker's consumer timeout is not caught here (the [stuck-handler watchdog](#consumer-timeout) dead-letters it first, unless `Timeout <= 0`). Applies only to deliveries flagged `redelivered` (a count on a first delivery — publisher-set or left by a manual replay — is ignored), only when the auto-generated dead-letter queue exists, and never with `AutoAckOnError` (that would acknowledge the message unprocessed). No effect on classic queues (no count there). `null` disables. See [Queue types](#queue-types). |
 | `AutoAckOnError` | bool | `false` | Auto-acknowledge on error — the message is **lost**, it never reaches the dead-letter queue |
 | `AutoGenerate` | bool | `false` | Auto-create the queue and its dead-letter topology, plus an exchange when the registration asks for one (see [When an exchange is generated](#when-an-exchange-is-generated)) |
@@ -75,7 +75,7 @@ cfg.AddConsumer<EmailConsumer>("email-queue", c =>
 
 #### One consumer class on several queues
 
-The same consumer class can be registered for more than one queue. Each registration is independent (v9.0.0): its retry policy, auto-generate settings and dead-letter reprocessor apply to that queue only, and a registration that does not configure one of them gets the defaults — never another queue's values.
+The same consumer class can be registered for more than one queue. Each registration is independent (v9.0.0): its auto-generate settings and dead-letter reprocessor apply to that queue only, and a registration that does not configure one of them gets the defaults — never another queue's values.
 
 ```csharp
 cfg.AddConsumer<OrderConsumer>("orders-eu", c =>
@@ -243,56 +243,39 @@ cfg.AddConsumer<OrderConsumer>("orders-queue", c =>
 | `MaxPriority` | byte? | `null` | Declares the queue as a priority queue with this max priority via `x-max-priority`. Required for priorities on **classic** queues; quorum queues use version-specific built-in priorities and ignore `x-max-priority`. Keep small (1–10). If `Args` already contains `x-max-priority`, that explicit entry wins. |
 | `DeadLetterReplicas` | List&lt;DeadLetterReplica&gt; | empty | Extra queues to bind to the dead-letter exchange. See [Dead-Letter Replicas](dead-letter.md#dead-letter-replicas). |
 
-### Retry Policies
+### Retries
 
-> **Deprecated in v8.4.0.** `ConfigureRetryPolicy` is marked `[Obsolete]` and will be removed in the next major
-> version. It still works exactly as described below, but prefer the
-> [dead-letter reprocessor](dead-letter.md#dead-letter-reprocessor): it retries from the DLQ with a persistent
-> counter (`x-reprocess-attempts`), on its own cadence, without holding the original delivery unacknowledged between cycles — so it does not
-> stretch the broker's [consumer timeout](#consumer-timeout) either. In-process retries are what the
-> `x-consumer-timeout` formula accounts for; without them it is simply `max(60s, Timeout + 30s + 10s)`.
-
-Configure how failed messages are retried in-process:
+A delivery gets **one** handler attempt. When it fails, the message is dead-lettered at once, and retrying it is the
+job of the [dead-letter reprocessor](dead-letter.md#dead-letter-reprocessor): it brings **transient** failures back
+from the dead-letter queue on its own cadence, with a persistent counter (`x-reprocess-attempts`), without holding the
+original delivery unacknowledged between attempts.
 
 ```csharp
-c.ConfigureRetryPolicy(r =>
+c.AutoGenerate = true;
+c.ConfigureDeadLetterReprocess(r =>
 {
-    r.MaxRetryCount = 4;               // Number of retries after the initial attempt fails (5 attempts total)
-    r.RetryInterval = 1000;            // Fixed delay between retries, in ms
+    r.MaxReprocessAttempts = 5;              // re-enqueues from the dead-letter queue
+    r.Interval = TimeSpan.FromMinutes(30);   // minimum 10 minutes
 });
 ```
 
-The in-handler retry policy runs **in-process** while the delivery stays unacknowledged, and it only
-retries **transient** failures (see [Transient Exceptions](transient-exceptions.md#transient-exceptions-and-custom-retry-logic)). It uses a **fixed**
-interval by design — it is meant for short, ephemeral hiccups (a brief network blip, a momentary 5xx,
-a transient deadlock). Keep `RetryInterval` small. For failures that take minutes to resolve, rely on
-the [dead-letter reprocessor](dead-letter.md#dead-letter-reprocessor) instead, which retries on a slow recovery
-cadence without holding the delivery open.
+Only **transient** failures are brought back (see [Transient Exceptions](transient-exceptions.md#transient-exceptions-and-custom-retry-logic)).
+Non-transient exceptions — including a payload that fails JSON deserialization, the most common permanent failure in
+production — are parked or discarded by the reprocessor.
 
-`MaxRetryCount` counts **retries**, not total attempts:
+A retry that has to happen **within seconds** (a brief network blip, a momentary 5xx, a transient deadlock) belongs
+inside the handler, with the resilience tool the application already uses — for example a retry policy on the
+`HttpClient` the handler calls. Keep the whole handler, retries included, under `Timeout`.
 
-- `0` — no retries (the initial attempt is the only one).
-- `1` — one retry after the first failure (up to 2 attempts).
-- `4` — four retries after the first failure (up to 5 attempts).
-
-**Example: retry timeline with `MaxRetryCount = 4` and `RetryInterval = 1000`:**
-
-```text
-Attempt 1 → fail → wait 1000ms
-Attempt 2 → fail → wait 1000ms
-Attempt 3 → fail → wait 1000ms
-Attempt 4 → fail → wait 1000ms
-Attempt 5 → fail → sent to dead-letter queue
-```
-
-| Property | Type | Default | Description |
-|----------|------|---------|-------------|
-| `MaxRetryCount` | int | `0` | Number of retries after the initial attempt fails (`0` = no retries; negative values are normalized to `0`) |
-| `RetryInterval` | int | `1000` | Fixed delay between retries (ms) |
-
-Note that only **transient** failures are retried. Non-transient exceptions — including a payload that fails
-JSON deserialization, the most common permanent failure in production — go straight to the dead-letter queue
-with zero retry attempts. See [Transient Exceptions](transient-exceptions.md#transient-exceptions-and-custom-retry-logic).
+> **Removed in v9.0.0 (breaking).** `ConfigureRetryPolicy` and `RetryPolicy<TConsumer>` — in-process retries of the
+> same delivery, deprecated since v8.4.0 — no longer exist. For a consumer that used them:
+>
+> - a transient failure or a handler timeout is no longer retried inside the delivery: it is dead-lettered after the
+>   first attempt;
+> - the next attempt comes from the reprocessor, at least 10 minutes later, not `RetryInterval` milliseconds later —
+>   and only if `ConfigureDeadLetterReprocess` is configured;
+> - the metric `easyrabbitflow.messages.retried` and the "Attempt n/m" warning are gone;
+> - the derived [`x-consumer-timeout`](#consumer-timeout) no longer multiplies by the number of attempts.
 
 ### Queue types
 
@@ -312,20 +295,20 @@ c.ConfigureAutoGenerate(ag =>
 - **Set it explicitly on business queues**, even to `Classic`: the declare then states the type, so a broker whose default changes can no longer change the queue type under the consumer, and a mismatch with an existing queue surfaces as the usual `already exists with arguments that differ` warning (the consumer [adopts the existing queue](#channel--connection-recovery) and keeps running).
 - **`Quorum` is validated at registration**: it requires `DurableQueue = true`, `ExclusiveQueue = false` and `AutoDeleteQueue = false` (quorum queues are replicated, always durable and never auto-delete); `AddConsumer` throws a `RabbitFlowException` otherwise, instead of the broker rejecting the declare at startup. The same checks apply when the type comes only from `Args["x-queue-type"]`. With `DeadLetterQueueType = Quorum` while a dead-letter queue is generated, the `DurableQueue` and `AutoDeleteQueue` checks apply; `ExclusiveQueue` is not checked for it, because the dead-letter queue is never declared exclusive. If `QueueType` and `Args["x-queue-type"]` are both set, they must agree.
 - **No queue is ever converted.** A classic queue declared with `QueueType = Quorum` (or the reverse) stays what it is and is adopted with a warning. To move a queue to another type, create it under a new name (or in a new vhost / cluster — blue/green) and switch producers and consumers together; `rabbitmqadmin` v2 can automate the migration of definitions. Note that queues created before v8.4.0 carry no `x-queue-type`; declaring them with `QueueType = Classic` on a classic-default broker is accepted as equivalent.
-- **Quorum specifics worth knowing**: every message is written to disk regardless of `DeliveryMode`; on RabbitMQ 4.x the default `delivery-limit` is 20 — a message redelivered more than that (crash loops, not the library's own retries, which never requeue; from 4.3 the limit counts only failed deliveries, not consumer timeouts or requeues) is dead-lettered to the DLQ **raw**, without the library's envelope, and the reprocessor parks it as malformed; on 4.3+ the queue enforces the [consumer timeout](#consumer-timeout) by cancelling the consumer, which the library handles by re-subscribing.
+- **Quorum specifics worth knowing**: every message is written to disk regardless of `DeliveryMode`; on RabbitMQ 4.x the default `delivery-limit` is 20 — a message redelivered more than that (crash loops; from 4.3 the limit counts only failed deliveries, not consumer timeouts or requeues) is dead-lettered to the DLQ **raw**, without the library's envelope, and the reprocessor parks it as malformed; on 4.3+ the queue enforces the [consumer timeout](#consumer-timeout) by cancelling the consumer, which the library handles by re-subscribing.
 
 ### Consumer Timeout
 
 **Choosing timeouts**
 
-Every consumer has two timeouts: `Timeout`, enforced by the library on each handler **attempt**, and the broker's delivery acknowledgement timeout (`x-consumer-timeout`), enforced by RabbitMQ on the whole **delivery**. You configure the first; the library derives the second from it (formula below). In practice:
+Every consumer has two timeouts: `Timeout`, enforced by the library on the handler, and the broker's delivery acknowledgement timeout (`x-consumer-timeout`), enforced by RabbitMQ on the delivery. You configure the first; the library derives the second from it (formula below). In practice:
 
-1. **Set `Timeout` to the realistic worst case of one attempt** — the handler's slowest normal run plus a margin — not of the whole delivery. Each in-process retry gets its own `Timeout`, and the derived broker timeout already covers all of them.
-2. **Pass the `CancellationToken` to every I/O call in the handler.** A handler that honours it fails as a transient timeout (retried, and eligible for the reprocessor); one that ignores it is abandoned by the stuck-handler watchdog and dead-lettered as a permanent failure.
-3. **Leave `x-consumer-timeout` to the library.** A value in `AutoGenerateSettings.Args` replaces the derived one, and a `consumer-timeout` policy on the broker can also apply to the queue. If you set either, keep it at or above the value of the formula below; otherwise the broker takes the delivery back in the middle of the retry cycle.
+1. **Set `Timeout` to the realistic worst case of the handler** — its slowest normal run plus a margin. The derived broker timeout already covers it.
+2. **Pass the `CancellationToken` to every I/O call in the handler.** A handler that honours it fails as a transient timeout (eligible for the reprocessor); one that ignores it is abandoned by the stuck-handler watchdog and dead-lettered as a permanent failure.
+3. **Leave `x-consumer-timeout` to the library.** A value in `AutoGenerateSettings.Args` replaces the derived one, and a `consumer-timeout` policy on the broker can also apply to the queue. If you set either, keep it at or above the value of the formula below; otherwise the broker takes the delivery back while the handler is still running.
 4. **With `AutoGenerate = false`, set it yourself.** The library declares nothing, so give the queue an `x-consumer-timeout` at or above the formula value (accepted on quorum queues; RabbitMQ 4.x rejects it on classic queues) or cover it with a `consumer-timeout` policy.
 5. **Avoid `Timeout <= 0`.** It disables the handler timeout *and* the watchdog, and no `x-consumer-timeout` is sent, so only the broker-wide setting bounds a hung handler: 30 minutes by default on every queue type up to RabbitMQ 4.2, the broker-wide quorum default on 4.3+, and nothing at all on classic queues from 4.3. On 4.3+ a message that always outlives the broker timeout is not caught by `MaxBrokerDeliveries` either (consumer timeouts no longer raise `x-delivery-count`), so it is redelivered indefinitely. For a legitimately slow handler, set a large finite `Timeout` instead.
-6. **Keep slow recoveries out of the delivery.** For failures that take minutes to clear, prefer a short `Timeout`, no in-process retries and the [dead-letter reprocessor](dead-letter.md#dead-letter-reprocessor): the delivery is settled at once and the broker timeout stays short. In-process [retries](#retry-policies) (deprecated) hold the delivery unacknowledged for the whole cycle.
+6. **Keep slow recoveries out of the delivery.** For failures that take minutes to clear, keep `Timeout` short and let the [dead-letter reprocessor](dead-letter.md#dead-letter-reprocessor) retry: the delivery is settled at once and the broker timeout stays short. See [Retries](#retries).
 7. **On RabbitMQ 4.3+, use a quorum queue if you want a broker-side bound**: classic queues there have no consumer timeout at all.
 8. **Changing `Timeout` later does not update an existing queue's `x-consumer-timeout`**: see the warning at the end of this section.
 
@@ -337,7 +320,7 @@ The `Timeout` setting (in `ConsumerSettings`) bounds how long a single handler i
 c.Timeout = TimeSpan.FromSeconds(30); // default
 ```
 
-Internally it drives a `CancellationTokenSource` passed to `HandleAsync`. On timeout, the token is cancelled, the attempt fails, and the retry policy kicks in.
+Internally it drives a `CancellationTokenSource` passed to `HandleAsync`. On timeout, the token is cancelled and the delivery fails as a transient timeout.
 
 **Stuck-handler watchdog (v8.2.0)**
 
@@ -353,32 +336,32 @@ task to complete. If it still hasn't:
   means there is no cancellation to honor.
 
 > **⚠️ Abandonment is treated as a permanent failure, not a timeout.** A *cooperative* timeout (the handler
-> honors the token and throws `OperationCanceledException`) is classified as **transient**: it is retried
-> in-process and remains eligible for the [dead-letter reprocessor](dead-letter.md#dead-letter-reprocessor).
+> honors the token and throws `OperationCanceledException`) is classified as **transient** and is
+> eligible for the [dead-letter reprocessor](dead-letter.md#dead-letter-reprocessor).
 > An *abandoned* handler surfaces as a non-transient `RabbitFlowHandlerAbandonedException` (a `RabbitFlowException`;
-> v8.4.0, previously the base type): remaining in-process retries are skipped, the dead-letter envelope is written
+> v8.4.0, previously the base type): the dead-letter envelope is written
 > with `isTransient = false` and that exception type, an `Error` log line with the message id is written, the
 > failure metric carries `reason = abandoned`, and the reprocessor parks or discards it instead of re-enqueuing. A
 > handler that ignores cancellation is a bug to fix, not a condition to retry.
 
 **How long a delivery can stay unacknowledged**
 
-With `T` = `Timeout`, `G` = the 30s grace, `I` = `RetryInterval` and `N` = `MaxRetryCount + 1` attempts, each path holds the delivery unacknowledged for at most:
+With `T` = `Timeout` and `G` = the 30s grace, each path holds the delivery unacknowledged for at most:
 
-| Path | One attempt | Whole delivery (worst case) | Then |
-|------|-------------|-----------------------------|------|
-| Handler completes in time | `T` | `T` | ack |
-| Late success: the handler swallows the cancellation and completes before the watchdog | `T + G` | `T + G` | ack (treated as success) |
-| Cooperative cancellation: the handler throws `OperationCanceledException` after its token fires | `T + G` | `N × (T + G) + (N − 1) × I` | retried as a transient timeout; dead-lettered after the last attempt |
-| Transient error (`RabbitFlowTransientException`, transient HTTP, …) | `< T` | `N × T + (N − 1) × I` | retried; dead-lettered after the last attempt |
-| Abandoned handler: ignores cancellation until the watchdog gives up | `T + G` | `(N − 1) × (T + G) + (N − 1) × I + (T + G)` when earlier attempts were cooperative timeouts | dead-lettered at once as non-transient; no further attempts |
-| Non-transient error | `< T` | `< T` | dead-lettered at once |
+| Path | Delivery unacknowledged for | Then |
+|------|-----------------------------|------|
+| Handler completes in time | `T` | ack |
+| Late success: the handler swallows the cancellation and completes before the watchdog | `T + G` | ack (treated as success) |
+| Cooperative cancellation: the handler throws `OperationCanceledException` after its token fires | `T + G` | dead-lettered as a transient timeout |
+| Transient error (`RabbitFlowTransientException`, transient HTTP, …) | `< T` | dead-lettered as transient |
+| Abandoned handler: ignores cancellation until the watchdog gives up | `T + G` | dead-lettered as non-transient |
+| Non-transient error | `< T` | dead-lettered |
 
-The longest row is `N × (T + G) + (N − 1) × I`. Dead-lettering itself (publishing the envelope, its confirm and the ack of the original) happens after it, still unacknowledged; the derived `x-consumer-timeout` below budgets both.
+The longest row is `T + G`. Dead-lettering itself (publishing the envelope, its confirm and the ack of the original) happens after it, still unacknowledged; the derived `x-consumer-timeout` below budgets both.
 
 **Server-side timeout (`x-consumer-timeout`)**
 
-RabbitMQ enforces a delivery acknowledgement timeout: a delivery not acked within the window is returned to the queue for redelivery, and the broker intervenes on the consumer. Because the in-process retry policy holds the delivery **unacknowledged** for the whole retry cycle, that cycle must fit inside this window. What exactly happens depends on the broker version and queue type:
+RabbitMQ enforces a delivery acknowledgement timeout: a delivery not acked within the window is returned to the queue for redelivery, and the broker intervenes on the consumer. The delivery stays **unacknowledged** while its handler runs, so the handler's worst case must fit inside this window. What exactly happens depends on the broker version and queue type:
 
 | Broker | Queues that evaluate it | Who evaluates it | When it fires |
 |---|---|---|---|
@@ -389,13 +372,13 @@ RabbitMQ enforces a delivery acknowledgement timeout: a delivery not acked withi
 - The timeout was introduced in **RabbitMQ 3.8.15** as a **broker-wide** setting (`consumer_timeout`), default 15 minutes — raised to **30 minutes in 3.8.17**, which is still the default on 4.x, 4.3+ included. The 24 hours mentioned in the 4.3.3 release notes is not the default: it is the fallback a 4.3.3+ broker uses when `consumer_timeout` is set to a non-integer value (for example `undefined` in `advanced.config`, which older brokers treated as "no timeout"). A per-queue `x-consumer-timeout` or `consumer-timeout` policy (the lower of the two when both are set) takes precedence over the broker-wide value, so on quorum queues the argument the library derives is what bounds the delivery. The broker evaluates the timeout periodically, so a delivery can outlive the configured value by up to the evaluation interval.
 - Overriding it **per queue** via the `x-consumer-timeout` queue argument requires **RabbitMQ 3.12+**. On older brokers the argument is ignored and only the broker-wide `consumer_timeout` applies — so a long `Timeout` there must be accommodated by raising `consumer_timeout` on the broker instead.
 
-When `AutoGenerate = true`, EasyRabbitFlow sets `x-consumer-timeout` on the declared queue to accommodate the full retry cycle, including the grace period of every attempt:
+When `AutoGenerate = true`, EasyRabbitFlow sets `x-consumer-timeout` on the declared queue to accommodate the handler, its grace period and dead-lettering:
 
 ```text
-x-consumer-timeout = max(60s, (Timeout + 30s grace) × (MaxRetryCount + 1) + RetryInterval × MaxRetryCount + 10s)
+x-consumer-timeout = max(60s, Timeout + 30s grace + 10s)
 ```
 
-The grace is budgeted per attempt, not once: a handler that honours cancellation slowly can take almost `Timeout + 30s` on each attempt and still be retried as a transient timeout, so the delivery stays unacknowledged for the whole of that cycle. The final 10s covers dead-lettering after the last attempt (publishing the envelope, its confirm, a possible re-declare of the dead-letter topology, the ack). The value is floored at 60s because RabbitMQ rejects consumer timeouts below one minute. This keeps the broker-side policy in sync with your configured retry behavior, so the broker never kills a consumer mid-retry.
+The grace is there because a handler that honours cancellation slowly can take almost `Timeout + 30s`. The final 10s covers dead-lettering (publishing the envelope, its confirm, a possible re-declare of the dead-letter topology, the ack). The value is floored at 60s because RabbitMQ rejects consumer timeouts below one minute. Before v9.0.0 the formula also multiplied by the in-process attempts; a queue created by an earlier version with a retry policy keeps its larger value (see the warning at the end of this section).
 
 When `Timeout <= 0` (e.g. `Timeout.InfiniteTimeSpan`, "no handler timeout") the argument is **not emitted** (v8.4.0; earlier versions derived a 60s broker timeout from the negative value, cutting off handlers that were meant to run indefinitely). The broker's own consumer timeout — the global `consumer_timeout` or a `consumer-timeout` policy — still applies where the queue type evaluates it, so a quorum queue on 4.3+ with a global timeout can still cancel a very long handler; the consumer then re-subscribes (see [Channel & connection recovery](#channel--connection-recovery)) and the delivery is redelivered. On 4.3+ that return does not raise `x-delivery-count`, so neither `MaxBrokerDeliveries` nor the broker's `delivery-limit` bounds it: with no `Timeout`, a message whose handler always outlives the broker's timeout is redelivered indefinitely.
 
@@ -407,7 +390,7 @@ When `Timeout <= 0` (e.g. `Timeout.InfiniteTimeSpan`, "no handler timeout") the 
 
 > **⚠️ `x-consumer-timeout` only applies when the queue is first created**
 >
-> Changing `Timeout`, `MaxRetryCount`, or `RetryInterval` on a queue that already exists does **not** update its `x-consumer-timeout`: the queue keeps its original value. What the broker does with the new value depends on the queue type: **classic queues on 3.x silently ignore it** (no `PRECONDITION_FAILED`, no warning), whereas **quorum queues on 4.x compare it** like any other argument (`PRECONDITION_FAILED - inequivalent arg 'x-consumer-timeout'`) and the consumer adopts the existing queue with a warning (see the **Queue arguments are immutable in RabbitMQ** note below). **To make the change take effect, delete and recreate the queue** (drain or migrate retained messages first; since v8.4.0 the consumer re-subscribes automatically) or apply a [`consumer-timeout` policy](https://www.rabbitmq.com/docs/consumers#per-queue-delivery-timeout) on the broker, which *can* be changed in place.
+> Changing `Timeout` on a queue that already exists does **not** update its `x-consumer-timeout`: the queue keeps its original value. What the broker does with the new value depends on the queue type: **classic queues on 3.x silently ignore it** (no `PRECONDITION_FAILED`, no warning), whereas **quorum queues on 4.x compare it** like any other argument (`PRECONDITION_FAILED - inequivalent arg 'x-consumer-timeout'`) and the consumer adopts the existing queue with a warning (see the **Queue arguments are immutable in RabbitMQ** note below). **To make the change take effect, delete and recreate the queue** (drain or migrate retained messages first; since v8.4.0 the consumer re-subscribes automatically) or apply a [`consumer-timeout` policy](https://www.rabbitmq.com/docs/consumers#per-queue-delivery-timeout) on the broker, which *can* be changed in place.
 
 #### Channel & connection recovery
 

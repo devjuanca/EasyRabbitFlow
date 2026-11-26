@@ -7,7 +7,7 @@ Illustrates the **fanout exchange** pattern: one publish reaches every queue bou
 - **Fanout broadcast** — `POST /notifications/broadcast` reaches both consumers in parallel.
 - **Direct-to-queue publish** — `POST /notifications/email` and `POST /notifications/whatsapp` bypass the exchange and target a specific queue.
 - **Transactional batch publish** — `POST /notifications/broadcast/batch` publishes many events in a single AMQP transaction.
-- **Transient classification** — `EmailConsumer` can signal transient failures (`RabbitFlowTransientException`), but this module does not configure in-process retries for it. Its failures go to the DLQ.
+- **Transient classification** — `EmailConsumer` can signal transient failures (`RabbitFlowTransientException`), and its failures go to the DLQ, where the reprocessor brings the transient ones back.
 - **Dead-letter envelope + unwrap** — failed messages land on the DLQ wrapped in a `DeadLetterEnvelope`; manual replays are auto-unwrapped.
 - **Dead-letter reprocessor** — `WhatsAppConsumer` re-injects dead-lettered messages back into the main queue on a schedule.
 - **DI lifetimes** — `WhatsAppConsumer` logs singleton/scoped/transient GUIDs to verify EasyRabbitFlow honors DI scoping per message.

@@ -46,9 +46,6 @@ namespace EasyRabbitFlow.Services
         internal static readonly Counter<long> ConsumedMessages = Meter.CreateCounter<long>(
             "easyrabbitflow.messages.consumed", "{message}", "Messages that reached a terminal consume state (tag 'outcome' = success | failure).");
 
-        internal static readonly Counter<long> RetriedMessages = Meter.CreateCounter<long>(
-            "easyrabbitflow.messages.retried", "{message}", "In-process retry attempts triggered by transient failures or per-attempt timeouts.");
-
         internal static readonly Counter<long> DeadLetteredMessages = Meter.CreateCounter<long>(
             "easyrabbitflow.messages.dead_lettered", "{message}", "Messages routed to a dead-letter queue after exhausting attempts.");
 
@@ -68,7 +65,7 @@ namespace EasyRabbitFlow.Services
             "easyrabbitflow.consumer.cancellations", "{cancellation}", "Broker-initiated consumer cancellations (basic.cancel with the channel still open) that triggered a re-subscribe.");
 
         internal static readonly Histogram<double> ConsumeDuration = Meter.CreateHistogram<double>(
-            "easyrabbitflow.consumer.message.duration", "s", "End-to-end processing time per delivered message, including in-process retries.");
+            "easyrabbitflow.consumer.message.duration", "s", "End-to-end processing time per delivered message.");
 
         internal static readonly Counter<long> TemporaryProcessedMessages = Meter.CreateCounter<long>(
             "easyrabbitflow.temporary.messages.processed", "{message}", "Messages of temporary runs that reached a final state (tag 'outcome' = success | failure).");

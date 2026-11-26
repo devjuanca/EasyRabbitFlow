@@ -9,7 +9,7 @@
 | `IRabbitFlowTemporary` | Singleton | Temporary batch processing |
 | `IRabbitFlowPurger` | Singleton | Purge queue messages |
 | `IRabbitFlowConsumerMonitor` | Singleton | Read the [runtime state](observability.md#consumer-monitor) of this application's consumers (status, active handlers, recoveries, last error) |
-| `IRabbitFlowConsumer<TEvent>` | Transient | Your consumer implementations — resolved from a fresh DI scope for every handler attempt (one per message unless in-process retries are configured) |
+| `IRabbitFlowConsumer<TEvent>` | Transient | Your consumer implementations — resolved per message from a fresh DI scope |
 | `ConsumerHostedService` | Hosted | Background consumer lifecycle (via `UseRabbitFlowConsumers`) |
 | `DeadLetterReprocessorHostedService` | Hosted | [Dead-letter reprocessor](dead-letter.md#dead-letter-reprocessor) cycles (via `UseRabbitFlowConsumers`) |
 | `TopologyHostedService` | Hosted | Startup declaration of [application-owned exchanges](configuration.md#application-owned-exchanges) (via `DeclareExchange`, independent of `UseRabbitFlowConsumers`) |
@@ -55,9 +55,8 @@ IHealthChecksBuilder AddRabbitFlow(this IHealthChecksBuilder builder,
 |--------|-------------|
 | `ConfigureAutoGenerate(Action<AutoGenerateSettings<TConsumer>>)` | Topology to declare: exchange, dead-letter queue, [queue types](consumers.md#queue-types), replicas |
 | `ConfigureDeadLetterReprocess(Action<DeadLetterReprocessSettings<TConsumer>>)` | Retry failed messages from the dead-letter queue — see [Dead-Letter Reprocessor](dead-letter.md#dead-letter-reprocessor) |
-| `ConfigureRetryPolicy(Action<RetryPolicy<TConsumer>>)` | **Obsolete since v8.4.0** (removed in the next major): in-process retries. Prefer the reprocessor |
 
-Notable properties: `Timeout` (per-attempt handler timeout, `<= 0` = none), `PrefetchCount`, `AutoAckOnError`, `ExtendDeadletterMessage`, `UnwrapDeadLetterEnvelopes`, `MaxBrokerDeliveries` (poison guard on quorum queues, default 5). See [Registering Consumers](consumers.md#registering-consumers).
+Notable properties: `Timeout` (handler timeout, `<= 0` = none), `PrefetchCount`, `AutoAckOnError`, `ExtendDeadletterMessage`, `UnwrapDeadLetterEnvelopes`, `MaxBrokerDeliveries` (poison guard on quorum queues, default 5). See [Registering Consumers](consumers.md#registering-consumers).
 
 ### Exceptions
 
@@ -67,7 +66,6 @@ Notable properties: `Timeout` (per-attempt handler timeout, `<= 0` = none), `Pre
 | `RabbitFlowTransientException` | Base type a handler throws to mark a failure as transient (retried by the reprocessor); derived types inherit the classification |
 | `RabbitFlowHandlerAbandonedException` | Written to the dead-letter envelope when a handler ignored its cancellation token and was abandoned by the watchdog (permanent) |
 | `RabbitFlowPoisonMessageException` | Written to the dead-letter envelope when the broker had returned a delivery `MaxBrokerDeliveries` times and the handler was not invoked (permanent, always parked) |
-| `RabbitFlowOverRetriesException` | Legacy compatibility type; no longer thrown by the retry path |
 | `RabbitFlowUnroutableMessageException` | Returned in publish result `Error` when `Mandatory = true` and the broker returns a message; includes exchange, routing key and broker reply details |
 
 ---

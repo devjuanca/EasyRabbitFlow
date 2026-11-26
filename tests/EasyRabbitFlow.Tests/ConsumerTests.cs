@@ -128,34 +128,21 @@ public class ConsumerTests
     }
 
     [Fact]
-    public async Task Consumer_WithRetryPolicy_RetriesOnTransientException()
+    public async Task Consumer_TransientFailure_IsHandledOnce_AndDeadLettered_NotRetriedInProcess()
     {
-        // Arrange
+        // TransientFailConsumer fails its first call and would succeed on a second one. There is no in-process
+        // retry: the delivery is dead-lettered after that one attempt, for the reprocessor to bring back.
         TransientFailConsumer.Reset();
 
-        var queueName = $"test-retry-{Guid.NewGuid():N}";
+        var queueName = $"test-single-attempt-{Guid.NewGuid():N}";
+        var dlqName = $"{queueName}-deadletter";
 
         var sp = _fixture.BuildServiceProviderWithConsumers(settings =>
         {
             settings.AddConsumer<TransientFailConsumer>(queueName, cfg =>
             {
                 cfg.AutoGenerate = true;
-                cfg.PrefetchCount = 1;
                 cfg.Timeout = TimeSpan.FromSeconds(10);
-#pragma warning disable CS0618 // in-process retries are deprecated but still supported until the next major
-                cfg.ConfigureRetryPolicy(r =>
-                {
-                    r.MaxRetryCount = 3;
-                    r.RetryInterval = 100;
-                });
-#pragma warning restore CS0618
-                cfg.ConfigureAutoGenerate(ag =>
-                {
-                    ag.GenerateExchange = false;
-                    ag.GenerateDeadletterQueue = false;
-                    ag.DurableQueue = true;
-                    ag.AutoDeleteQueue = true;
-                });
             });
         });
 
@@ -163,28 +150,36 @@ public class ConsumerTests
         await hostedService.StartAsync(CancellationToken.None);
         await Task.Delay(500);
 
-        // Act
         using var conn = await _fixture.CreateDirectConnectionAsync();
         using var ch = await conn.CreateChannelAsync();
 
-        var evt = new TestEvent { Id = "retry-test-1", Message = "retry-me" };
-        var body = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(evt, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
-        await ch.BasicPublishAsync("", queueName, body);
-
-        // Wait for retries to complete
-        var timeout = TimeSpan.FromSeconds(15);
-        var deadline = DateTime.UtcNow + timeout;
-        while (TransientFailConsumer.ReceivedMessages.Count == 0 && DateTime.UtcNow < deadline)
+        try
         {
-            await Task.Delay(100);
+            var publisher = sp.GetRequiredService<IRabbitFlowPublisher>();
+            await publisher.PublishAsync(new TestEvent { Id = "single-attempt" }, queueName: queueName);
+
+            uint deadLettered = 0;
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+            while (deadLettered == 0 && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(100);
+                deadLettered = await ch.MessageCountAsync(dlqName);
+            }
+
+            Assert.Equal(1u, deadLettered);
+
+            // Not handled again while it waits in the dead-letter queue.
+            await Task.Delay(1000);
+            Assert.Empty(TransientFailConsumer.ReceivedMessages);
+            Assert.Equal(0u, await ch.MessageCountAsync(queueName));
         }
-
-        // Assert - The message should eventually succeed after retry
-        Assert.Single(TransientFailConsumer.ReceivedMessages);
-        Assert.Equal("retry-test-1", TransientFailConsumer.ReceivedMessages[0].Id);
-
-        // Cleanup
-        await hostedService.StopAsync(CancellationToken.None);
+        finally
+        {
+            await hostedService.StopAsync(CancellationToken.None);
+            await ch.QueueDeleteAsync(queueName);
+            await ch.QueueDeleteAsync(dlqName);
+            await ch.ExchangeDeleteAsync($"{dlqName}-exchange");
+        }
     }
 
     [Fact]

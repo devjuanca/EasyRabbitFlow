@@ -22,12 +22,13 @@
 > v9.0.0 changes some behaviors. See [Breaking Changes (v9.0.0)](#breaking-changes-v900) before upgrading.
 
 - **Breaking: an exchange is generated only when asked for** — with `AutoGenerate = true` a consumer no longer gets a `{queue}-exchange` of its own by default; the queue is reached by name through the broker's default exchange. Setting `ExchangeName`, `RoutingKey` or `GenerateExchange = true` declares the exchange as before. See [When an exchange is generated](docs/consumers.md#when-an-exchange-is-generated).
-- **`DisposePublisherConnection` is deprecated** — closing the connection after every publish is not safe when publishes overlap (a publish that finishes closes the connection the others are using) and gives up connection and channel reuse. It still works and is marked `[Obsolete]`; leave it at `false`. Fixed along the way: with that option a publish whose token was cancelled threw instead of returning a failed result, and `IRabbitFlowState.GetConsumersCountAsync` / `HasConsumersAsync` now honour their cancellation token while connecting.
+- **Breaking: obsolete members removed** — `ConfigureRetryPolicy` and in-process retries (a delivery now gets one handler attempt; retries come from the dead-letter reprocessor), `PublisherConnectionOptions.DisposePublisherConnection` (it closed the connection under publishes still in flight) and the unused `RabbitFlowOverRetriesException`. See [Retries](docs/consumers.md#retries) and [Breaking Changes (v9.0.0)](#breaking-changes-v900).
+- **Cancellation honoured while connecting** — `IRabbitFlowState.GetConsumersCountAsync` / `HasConsumersAsync` now pass their cancellation token when opening the connection.
 - **Configuration mistakes are reported** — `ConfigureHost`, `ConfigureJsonSerializerOptions` and `ConfigurePublisher` are rejected when called a second time (a second call used to replace the first one's values, or be ignored, without a word), and using the library without `ConfigureHost` now fails with "No RabbitMQ host is configured" instead of an unresolved-dependency error. See [Configuration](docs/configuration.md).
 - **Temporary runs: a processed-messages counter and less allocation** — `easyrabbitflow.temporary.messages.processed` (tags `destination`, `outcome`) counts every message of a temporary run that reaches a final state, and messages are serialized straight to UTF-8 bytes, which lowers allocation per message by 19–38 % in the [benchmarks](benchmarks/README.md). Also fixed: a run with `MaxInFlightMessages` that was cancelled could ask its source for one more element after the cancellation.
 - **`Confirm` batches up to 16× faster** — `PublishBatchAsync` in `Confirm` mode now sends its messages in windows of up to 128 and awaits the confirmations of a window together, instead of one broker round trip per message, and rents its channel from the publisher's pool instead of opening one per batch. In the [benchmarks](benchmarks/README.md) a 1,000-message batch went from 699 ms to 42 ms, level with `Transactional`. A message the broker refuses (nack) is now known when its window is awaited, so the rest of that window has already been sent; batches with `Mandatory = true` keep publishing one message at a time and stop at the first unroutable one. See [Batch Publishing](docs/publishing.md#batch-publishing).
 - **Consumer runtime monitor** — `IRabbitFlowConsumerMonitor.GetConsumers()` returns an immutable snapshot per consumer registration: status (`Starting`, `Running`, `Recovering`, `Faulted`, `Stopping`, `Stopped`, `Disabled`), active handlers, recoveries since startup and the last setup or connection error. The health check gains `RequireRunningConsumers` (a consumer of this application down for good → Unhealthy; starting or recovering → Degraded), and two observable gauges expose the same data (`easyrabbitflow.consumer.status`, `easyrabbitflow.consumer.active_handlers`). Nothing is counted per message. See [Consumer Monitor](docs/observability.md#consumer-monitor).
-- **Independent settings per consumer registration** — a consumer class registered for several queues now keeps its own retry policy, auto-generate settings and dead-letter reprocessor per queue. Before, those were looked up by consumer class, so the last registration's values (exchange, routing key, queue type, reprocessor) silently applied to every queue of that class. See [One consumer class on several queues](docs/consumers.md#one-consumer-class-on-several-queues).
+- **Independent settings per consumer registration** — a consumer class registered for several queues now keeps its own auto-generate settings and dead-letter reprocessor per queue. Before, those were looked up by consumer class, so the last registration's values (exchange, routing key, queue type, reprocessor) silently applied to every queue of that class. See [One consumer class on several queues](docs/consumers.md#one-consumer-class-on-several-queues).
 - **Explicit interface implementations** — a consumer may implement `HandleAsync` explicitly (`Task IRabbitFlowConsumer<TEvent>.HandleAsync(...)`), and a class with other methods named `HandleAsync` no longer fails to register.
 - **Registration mistakes fail at startup** — `AddConsumer` throws a `RabbitFlowException` that names the problem for a class that implements `IRabbitFlowConsumer<TEvent>` for several event types (the first one used to be picked silently) or a value-type event. `PrefetchCount = 0`, which used to leave the consumer subscribed without processing anything, now runs with one slot and logs a warning. See [Registration rules](docs/consumers.md#registration-rules).
 
@@ -146,7 +147,7 @@ EasyRabbitFlow works against **RabbitMQ 3.13+ and 4.x**. RabbitMQ 4.x introduced
 | Automatic queue / exchange / dead-letter generation | ✅ |
 | Publisher-owned exchange declaration — no consumer required (`DeclareExchange`) | ✅ |
 | Reflection-free per-message processing | ✅ |
-| Configurable in-process retry for transient failures | ✅ |
+| Retry of transient failures from the dead-letter queue (reprocessor) | ✅ |
 | Temporary batch processing with auto-cleanup (`IReadOnlyList<T>` / `IAsyncEnumerable<T>`, opt-in backpressure) | ✅ |
 | Queue state & purge utilities | ✅ |
 | Full DI integration (scoped/transient/singleton) | ✅ |
@@ -173,7 +174,7 @@ EasyRabbitFlow registers a small set of services through `AddRabbitFlow(...)`. I
 | Service | Lifetime | What it does |
 |---------|----------|--------------|
 | [`IRabbitFlowPublisher`](docs/publishing.md) | Singleton | Publishes single messages (with publisher confirms) or batches (transactional / individually confirmed). Returns a rich `PublishResult` / `BatchPublishResult`, and supports `MessageId`, `CorrelationId`, and per-call AMQP options. |
-| [`IRabbitFlowConsumer<TEvent>`](docs/consumers.md) | Transient | The interface **you** implement. Each consumer's `HandleAsync` receives the deserialized event, a `RabbitFlowMessageContext` (metadata), and a `CancellationToken`. Registered with `AddConsumer<TConsumer>(...)`, resolved from a fresh DI scope for every handler attempt (one per message unless in-process retries are configured), and run by the hosted service. |
+| [`IRabbitFlowConsumer<TEvent>`](docs/consumers.md) | Transient | The interface **you** implement. Each consumer's `HandleAsync` receives the deserialized event, a `RabbitFlowMessageContext` (metadata), and a `CancellationToken`. Registered with `AddConsumer<TConsumer>(...)`, resolved per message from a fresh DI scope, and run by the hosted service. |
 | [`IRabbitFlowTemporary`](docs/temporary-processing.md) | Singleton | Collection or asynchronous-source processing over an automatically managed temporary queue. `RunAsync` returns counters, per-error detail and asynchronous source completion state. |
 | [`IRabbitFlowState`](docs/queue-operations.md) | Singleton | Single-round-trip queue inspection — message and consumer counts, existence — for one queue (`GetQueueStateAsync`) or many (`GetQueuesStateAsync`). |
 | [`IRabbitFlowPurger`](docs/queue-operations.md) | Singleton | Empties a queue of all its messages. |
@@ -281,9 +282,7 @@ That's it — **four steps** from zero to a working publish/consume pipeline.
 
 ## ⚠️ Breaking Changes (v9.0.0)
 
-No public type or method signature changes in v9.0.0: code that compiled against v8.4 still compiles. These are changes in **behavior**, and the first one is the reason for the major version.
-
-Nothing was removed either: the members marked `[Obsolete]` (`ConfigureRetryPolicy`, `DisposePublisherConnection`) are still present and still work in v9.0.0.
+v9.0.0 removes the members that were marked `[Obsolete]` and changes several behaviors. The removals fail at compile time; the behavior changes do not, so read them before upgrading.
 
 **An exchange is generated only when the consumer asks for one**
 
@@ -316,7 +315,7 @@ It throws a `RabbitFlowException` for a consumer class that implements `IRabbitF
 
 **Retry, auto-generate and reprocessor settings belong to each registration**
 
-A consumer class registered for several queues used to share the last registration's `ConfigureRetryPolicy`, `ConfigureAutoGenerate` and `ConfigureDeadLetterReprocess` values across all its queues. Each registration now keeps its own, and a registration that configures none gets the defaults. The library also no longer reads a `RetryPolicy<TConsumer>`, `AutoGenerateSettings<TConsumer>` or `DeadLetterReprocessSettings<TConsumer>` that the application registered in the container by hand.
+A consumer class registered for several queues used to share the last registration's `ConfigureAutoGenerate` and `ConfigureDeadLetterReprocess` values across all its queues. Each registration now keeps its own, and a registration that configures none gets the defaults. The library also no longer reads an `AutoGenerateSettings<TConsumer>` or `DeadLetterReprocessSettings<TConsumer>` that the application registered in the container by hand.
 
 **Migration:** repeat the `Configure...` call in every registration that needs it.
 
@@ -324,9 +323,21 @@ A consumer class registered for several queues used to share the last registrati
 
 `PublishBatchAsync` in `Confirm` mode without `Mandatory` now awaits confirmations in windows of up to 128 messages. A message the broker refuses (a nack) is known when its window is awaited, so the rest of that window has already been sent; before, nothing was sent after the first refused message. `MessageIds` lists exactly the messages the broker confirmed. A message that cannot be sent at all (`null`, empty `MessageId`, serialization error) still ends the batch at that message, and batches with `Mandatory = true` still publish one message at a time.
 
-**`DisposePublisherConnection` is obsolete**
+**In-process retries are removed (`ConfigureRetryPolicy`, `RetryPolicy<TConsumer>`)**
 
-It still works, but it is marked `[Obsolete]`: a build that treats warnings as errors fails on it. Remove the assignment; the default (`false`) is the supported mode.
+Deprecated since v8.4.0. A delivery now gets one handler attempt: a transient failure or a handler timeout is dead-lettered after it, instead of being retried `MaxRetryCount` times inside the same delivery. Retries come from the dead-letter reprocessor, at least 10 minutes later, and only for consumers that configure it. The metric `easyrabbitflow.messages.retried` is gone, and the derived `x-consumer-timeout` is now `max(60s, Timeout + 30s + 10s)`, without the per-attempt multiplier.
+
+**Migration:** delete the `ConfigureRetryPolicy(...)` call and add `ConfigureDeadLetterReprocess(...)` if the consumer has none. A retry that must happen within seconds belongs inside the handler (for example a retry policy on the `HttpClient` it calls), kept under `Timeout`. A quorum queue created by an earlier version with a retry policy keeps its larger `x-consumer-timeout`; the consumer adopts it with a warning, and deleting and recreating the queue applies the new value. See [Retries](docs/consumers.md#retries).
+
+**`DisposePublisherConnection` is removed**
+
+The option closed the publisher's only connection after every publish, under any publish still in flight. The publisher always keeps one long-lived connection, re-created automatically if it drops.
+
+**Migration:** delete the assignment.
+
+**`RabbitFlowOverRetriesException` is removed**
+
+The type was no longer thrown by the library. Remove any `catch` or reference to it.
 
 ---
 

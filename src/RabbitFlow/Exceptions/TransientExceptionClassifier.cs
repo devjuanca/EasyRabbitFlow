@@ -5,9 +5,9 @@ using System.Threading.Tasks;
 namespace EasyRabbitFlow.Exceptions
 {
     /// <summary>
-    /// Central transient-failure classification, shared by the in-process retry policy,
-    /// the dead-letter envelope writer, and the dead-letter reprocessor — so all three
-    /// always agree on what "transient" means.
+    /// Central transient-failure classification, shared by the consumer, the dead-letter
+    /// envelope writer and the dead-letter reprocessor — so all three always agree on what
+    /// "transient" means.
     /// </summary>
     internal static class TransientExceptionClassifier
     {

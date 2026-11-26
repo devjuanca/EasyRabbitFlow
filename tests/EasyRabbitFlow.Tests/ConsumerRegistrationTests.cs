@@ -191,31 +191,25 @@ public class ConsumerRegistrationTests
     }
 
     [Fact]
-    public void SameConsumerClassOnTwoQueues_KeepsItsOwnRetryAndReprocessSettingsPerQueue()
+    public void SameConsumerClassOnTwoQueues_KeepsItsOwnReprocessSettingsPerQueue()
     {
         var markers = Register(c =>
         {
             c.AddConsumer<TestConsumer>("orders-eu", cfg =>
             {
                 cfg.AutoGenerate = true;
-#pragma warning disable CS0618 // In-process retries are deprecated but still supported.
-                cfg.ConfigureRetryPolicy(rp => { rp.MaxRetryCount = 4; rp.RetryInterval = 250; });
-#pragma warning restore CS0618
                 cfg.ConfigureDeadLetterReprocess(r => r.MaxReprocessAttempts = 7);
             });
 
-            // No retry policy and no reprocessor on this one: it must not inherit the other queue's.
+            // No reprocessor on this one: it must not inherit the other queue's.
             c.AddConsumer<TestConsumer>("orders-us", cfg => cfg.AutoGenerate = true);
         });
 
         var eu = markers.Single(m => m.SettingsInstance.QueueName == "orders-eu").SettingsInstance;
         var us = markers.Single(m => m.SettingsInstance.QueueName == "orders-us").SettingsInstance;
 
-        Assert.Equal(4, Get<int>(eu.RetryPolicyInstance!, nameof(RetryPolicy<TestConsumer>.MaxRetryCount)));
-        Assert.Equal(250, Get<int>(eu.RetryPolicyInstance!, nameof(RetryPolicy<TestConsumer>.RetryInterval)));
         Assert.Equal(7, Get<int>(eu.DeadLetterReprocessInstance!, nameof(DeadLetterReprocessSettings<TestConsumer>.MaxReprocessAttempts)));
 
-        Assert.Null(us.RetryPolicyInstance);
         Assert.Null(us.DeadLetterReprocessInstance);
         Assert.Null(us.AutoGenerateInstance);
     }

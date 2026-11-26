@@ -76,9 +76,8 @@ cfg.ConfigurePublisher(pub =>
 
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
-| `DisposePublisherConnection` | bool | `false` | **Deprecated (v9.0.0), leave at `false`.** Closes the connection after every publish. The publisher has one connection, so a publish that finishes closes it under any publish still in flight: with overlapping publishes a large share fail with `AlreadyClosedException`. Every publish also pays for a full connection handshake and no channel is pooled. The default long-lived connection is re-created automatically if it drops. Will be removed in the next major version. |
 | `PublisherId` | string | `""` | Label appended to the publisher connection name in the management UI |
-| `MaxPooledChannels` | int | `8` | Confirm-channels kept open for reuse by single-message publishes and `Confirm` batches. A reuse cap, not a concurrency limit: publishes beyond it open a channel on demand and dispose it on return. Size it to the expected number of concurrent single-message publishes. Ignored when `DisposePublisherConnection` is `true`. |
+| `MaxPooledChannels` | int | `8` | Confirm-channels kept open for reuse by single-message publishes and `Confirm` batches. A reuse cap, not a concurrency limit: publishes beyond it open a channel on demand and dispose it on return. Size it to the expected number of concurrent single-message publishes. |
 
 **Tuning `MaxPooledChannels`:** the default of 8 saturates moderate concurrency (up to ~16 concurrent
 publishes). If your service performs sustained high-concurrency fan-outs of *single-message* publishes

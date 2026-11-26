@@ -141,9 +141,6 @@ namespace EasyRabbitFlow.Services
         private readonly bool _extendDeadLetter;
         private readonly bool _autoAckOnError;
         private readonly bool _unwrapEnvelopes;
-        private readonly int _rpMax;
-        private readonly int _totalAttempts;
-        private readonly int _rpInterval;
         private readonly int? _maxBrokerDeliveries;
         private readonly bool _recoveryEnabled;
         private readonly int _recoveryBaseDelayMs;
@@ -273,22 +270,6 @@ namespace EasyRabbitFlow.Services
 
             _extendDeadLetter = effectiveExtend;
 
-            var retryPolicyObj = settings.RetryPolicyInstance
-                                ?? Activator.CreateInstance(typeof(RetryPolicy<>).MakeGenericType(_consumerType))!;
-
-            var rpType = retryPolicyObj.GetType();
-
-            _rpMax = (int)rpType.GetProperty(nameof(RetryPolicy<object>.MaxRetryCount))!.GetValue(retryPolicyObj)!;
-
-            if (_rpMax < 0)
-            {
-                _rpMax = 0;
-            }
-
-            _totalAttempts = _rpMax + 1;
-            
-            _rpInterval = (int)rpType.GetProperty(nameof(RetryPolicy<object>.RetryInterval))!.GetValue(retryPolicyObj)!;
-
             _autoGenObj = _autoGenerate
                 ? (settings.AutoGenerateInstance
                     ?? Activator.CreateInstance(typeof(AutoGenerateSettings<>).MakeGenericType(_consumerType)))
@@ -296,7 +277,7 @@ namespace EasyRabbitFlow.Services
 
             _prefetchSemaphore = new SemaphoreSlim(_prefetch);
 
-            _serverConsumerTimeoutMs = ConsumerTimeoutRules.ServerTimeoutMs(_timeout, _totalAttempts, _rpInterval);
+            _serverConsumerTimeoutMs = ConsumerTimeoutRules.ServerTimeoutMs(_timeout);
 
             if (_autoGenerate && _serverConsumerTimeoutMs == null)
             {
@@ -1015,16 +996,12 @@ namespace EasyRabbitFlow.Services
                     return;
                 }
 
-                int remainingAttempts = _totalAttempts;
+                // One attempt per delivery. A failure is dead-lettered; retrying it is the reprocessor's job, from the
+                // dead-letter queue, so the delivery is not held unacknowledged between attempts.
+                Exception? failure = null;
 
-                int attemptsMade = 0;
-
-                Exception? lastException = null;
-
-                while (remainingAttempts > 0 && !rootCt.IsCancellationRequested)
+                if (!rootCt.IsCancellationRequested)
                 {
-                    attemptsMade++;
-
                     using var attemptCts = new CancellationTokenSource(_timeout);
                     
                     using var linked = CancellationTokenSource.CreateLinkedTokenSource(attemptCts.Token, rootCt);
@@ -1091,19 +1068,12 @@ namespace EasyRabbitFlow.Services
                     }
                     catch (OperationCanceledException ex) when (attemptCts.IsCancellationRequested && !rootCt.IsCancellationRequested)
                     {
-                        lastException = ex;
-
-                        LogRetry(ex, remainingAttempts, ConsumerFailureReasons.Timeout, msgId);
-
-                        await ApplyRetryDelay(remainingAttempts, rootCt);
+                        // The handler honoured its timeout.
+                        failure = ex;
                     }
                     catch (Exception ex) when (TransientExceptionClassifier.IsTransient(ex))
                     {
-                        lastException = ex;
-
-                        LogRetry(ex, remainingAttempts, ConsumerFailureReasons.HandlerError, msgId);
-
-                        await ApplyRetryDelay(remainingAttempts, rootCt);
+                        failure = ex;
                     }
                     catch (Exception) when (rootCt.IsCancellationRequested)
                     {
@@ -1113,25 +1083,18 @@ namespace EasyRabbitFlow.Services
                     }
                     catch (Exception ex)
                     {
-                        lastException = ex;
-                        remainingAttempts = 0;
-                    }
-                    finally
-                    {
-                        remainingAttempts--;
+                        failure = ex;
                     }
                 }
 
-                if (remainingAttempts <= 0)
+                if (failure != null)
                 {
-                    var failure = lastException ?? new Exception("Unknown error");
-
                     var reason = ConsumerFailureReasons.Of(failure);
 
                     _logger.LogError(failure,
-                        "[RABBIT-FLOW]: Message {MessageId} on queue '{Queue}' failed for {Consumer} after {Attempts} attempt(s) ({Reason}); {Disposition}. " +
+                        "[RABBIT-FLOW]: Message {MessageId} on queue '{Queue}' failed for {Consumer} ({Reason}); {Disposition}. " +
                         "CorrelationId={CorrelationId}, Redelivered={Redelivered}, DeliveryCount={DeliveryCount}, ReprocessAttempts={ReprocessAttempts}.",
-                        msgId, _queueName, _consumerType.Name, attemptsMade, reason, FailureDisposition(),
+                        msgId, _queueName, _consumerType.Name, reason, FailureDisposition(),
                         corrId, args.Redelivered, deliveryCount, reprocessAttempts);
 
                     RabbitFlowDiagnostics.RecordFailure(activity, failure);
@@ -1205,24 +1168,6 @@ namespace EasyRabbitFlow.Services
             return "rejecting it without requeue (the broker dead-letters it only if the queue has a dead-letter exchange, otherwise it is dropped)";
         }
 
-        // Logged at Warning: the message is not lost, the next attempt follows after RetryInterval. The terminal
-        // failure, if it comes, is logged at Error with the full context.
-        private void LogRetry(Exception ex, int remainingAttempts, string reason, string? messageId)
-        {
-            if (remainingAttempts <= 1)
-            {
-                return;
-            }
-
-            RabbitFlowDiagnostics.RetriedMessages.Add(1, new KeyValuePair<string, object?>("queue", _queueName));
-
-            var attempt = _totalAttempts - remainingAttempts + 1;
-
-            _logger.LogWarning(ex,
-                "[RABBIT-FLOW]: Attempt {Attempt}/{Total} for message {MessageId} on queue '{Queue}' failed ({Reason}) for {Consumer}; retrying in {DelayMs}ms.",
-                attempt, _totalAttempts, messageId, _queueName, reason, _consumerType.Name, _rpInterval);
-        }
-
         private void ObserveAbandonedHandler(Task handleTask)
         {
             _ = handleTask.ContinueWith(
@@ -1230,20 +1175,6 @@ namespace EasyRabbitFlow.Services
                 CancellationToken.None,
                 TaskContinuationOptions.OnlyOnFaulted,
                 TaskScheduler.Default);
-        }
-
-        private async Task ApplyRetryDelay(int remainingAttempts, CancellationToken ct)
-        {
-            if (remainingAttempts <= 1)
-            {
-                return;
-            }
-
-            try
-            {
-                await Task.Delay(_rpInterval, ct);
-            }
-            catch { }
         }
 
         private async Task SafeAckAsync(IChannel channel, ulong deliveryTag, CancellationToken ct)

@@ -31,8 +31,8 @@ namespace EasyRabbitFlow.Settings
         /// This counts <b>re-enqueues</b>, not total handler executions. The original delivery is not a reprocess,
         /// so a value of <c>N</c> allows <c>N + 1</c> normal processing deliveries before the message is parked
         /// (1 original delivery + <c>N</c> reprocesses). For example, <c>MaxReprocessAttempts = 1</c> ⇒ the message
-        /// is delivered, fails, re-enqueued once, fails again, and is then parked. In-process retries and broker
-        /// redeliveries can cause additional handler executions.
+        /// is delivered, fails, re-enqueued once, fails again, and is then parked. Broker redeliveries can cause
+        /// additional handler executions.
         /// The minimum is <c>1</c> (an enabled reprocessor always grants at least one retry).
         /// </remarks>
         public int MaxReprocessAttempts
@@ -47,14 +47,14 @@ namespace EasyRabbitFlow.Settings
 
         /// <summary>
         /// Interval between reprocessor runs. The reprocessor is intended for slow, recovery-oriented retry of messages
-        /// whose underlying failure takes a while to resolve — use the in-handler <c>RetryPolicy</c> for short retry windows.
+        /// whose underlying failure takes a while to resolve; a retry that should happen within seconds belongs inside the handler.
         /// Default is 3 hours. <b>Minimum allowed is 10 minutes</b> and this floor cannot be lowered.
         /// </summary>
         public TimeSpan Interval
         {
             get => _interval;
             set => _interval = value < MinimumInterval
-                ? throw new ArgumentOutOfRangeException(nameof(Interval), $"Interval must be at least {MinimumInterval.TotalMinutes} minute(s). Use the in-handler RetryPolicy for tighter retry cadences.")
+                ? throw new ArgumentOutOfRangeException(nameof(Interval), $"Interval must be at least {MinimumInterval.TotalMinutes} minute(s). Retry inside the handler for tighter cadences.")
                 : value;
         }
 

@@ -24,7 +24,7 @@ public sealed class EmailConsumer(ILogger<EmailConsumer> logger) : IRabbitFlowCo
 
         var roll = Random.Shared.NextDouble();
 
-        // 15% chance: throws a transient exception → EasyRabbitFlow retries per the consumer's RetryPolicy.
+        // 15% chance: throws a transient exception → dead-lettered as transient, for the reprocessor to bring back.
         if (roll < 0.15)
         {
             logger.LogWarning("[Email] Simulated transient failure. Will be retried.");

@@ -182,9 +182,6 @@ namespace EasyRabbitFlow.Services
         private readonly ConcurrentBag<IChannel> confirmChannelPool = new ConcurrentBag<IChannel>();
         private readonly int maxPooledChannels;
 
-        // The deprecated per-publish connection mode, read once.
-        private readonly bool disposeConnectionPerPublish;
-
         // Channels currently stored in the pool. Slots are reserved via CAS before adding, making
         // maxPooledChannels a strict cap (ConcurrentBag.Count alone races under concurrent returns).
         private int pooledChannelCount;
@@ -203,9 +200,6 @@ namespace EasyRabbitFlow.Services
             this.jsonOptions = jsonOptions ?? JsonSerializerOptions.Web;
             this.publisherOptions = publisherOptions ?? new PublisherConnectionOptions();
             this.maxPooledChannels = Math.Max(1, this.publisherOptions.MaxPooledChannels);
-#pragma warning disable CS0618 // The option is deprecated but still honoured.
-            this.disposeConnectionPerPublish = this.publisherOptions.DisposePublisherConnection;
-#pragma warning restore CS0618
         }
 
         // The public overloads hand the inner task straight back: an awaiting wrapper would add a second async
@@ -315,12 +309,6 @@ namespace EasyRabbitFlow.Services
                     }
                 }
 
-                if (disposeConnectionPerPublish && globalConnection != null)
-                {
-                    // Never with the caller's token: a cancelled publish must still close the connection, and a
-                    // cancellation thrown from here would escape as an exception instead of a failed result.
-                    await DisposeGlobalConnection(CancellationToken.None);
-                }
             }
         }
 
@@ -343,7 +331,7 @@ namespace EasyRabbitFlow.Services
 
         private async ValueTask ReturnConfirmChannelAsync(IChannel channel)
         {
-            if (!disposeConnectionPerPublish && Volatile.Read(ref disposed) == 0 && channel.IsOpen && TryReservePoolSlot())
+            if (Volatile.Read(ref disposed) == 0 && channel.IsOpen && TryReservePoolSlot())
             {
                 confirmChannelPool.Add(channel);
 
@@ -519,12 +507,6 @@ namespace EasyRabbitFlow.Services
                     }
                 }
 
-                if (disposeConnectionPerPublish && globalConnection != null)
-                {
-                    // Never with the caller's token: a cancelled publish must still close the connection, and a
-                    // cancellation thrown from here would escape as an exception instead of a failed result.
-                    await DisposeGlobalConnection(CancellationToken.None);
-                }
             }
         }
 

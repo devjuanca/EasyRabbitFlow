@@ -20,7 +20,7 @@ EasyRabbitFlow propagates the **W3C trace context** (`traceparent` / `tracestate
 What you get:
 
 - **`{destination} publish`** (`Producer` span) per `PublishAsync` / `PublishBatchAsync`, tagged with `messaging.system=rabbitmq`, destination, routing key, `messaging.message.id` (single publishes) or `messaging.batch.message_count` (batches), and `messaging.message.conversation_id` (the correlation id). Failed publishes set error status.
-- **`{queue} process`** (`Consumer` span) per delivered message, parented to the publisher's remote context extracted from the `traceparent` header. Your handler runs inside this span, so any spans you create (HTTP calls, DB queries) nest under it. Exhausted retries set error status.
+- **`{queue} process`** (`Consumer` span) per delivered message, parented to the publisher's remote context extracted from the `traceparent` header. Your handler runs inside this span, so any spans you create (HTTP calls, DB queries) nest under it. A failed delivery sets error status.
 - **`{prefix}-temp-queue process`** (`Consumer` span) per message of a [temporary run](temporary-processing.md#tracing-tracingmode) (v8.4.1). `RunTemporaryOptions.TracingMode` chooses between a child of the span that called `RunAsync` (`Child`, default) and a new trace per message linked to it (`LinkedRoot`, for large or fire-and-forget batches). Handler exceptions, timeouts and cancellations set error status. `LinkedRoot` detaches the handler from the caller's ambient activity whether or not this source is registered, so it needs `AddSource(RabbitFlowDiagnostics.ActivitySourceName)` as above: without it there is no message span and no link, and each instrumented call made by the handler starts an unrelated trace.
 
 Notes:
@@ -46,8 +46,8 @@ so a log platform can filter on the prefix and facet on the fields. Levels:
 
 | Level | What |
 |---|---|
-| `Error` | A delivery that is dead-lettered (handler exception after the last attempt, deserialization failure, abandoned handler), a dead-letter envelope that could not be written or that stays unroutable after the dead-letter topology was re-declared (the message goes back to the queue), a failed re-declare of that topology, a recovery that keeps failing (third attempt onwards), a temporary-run handler that throws, connection callback exceptions |
-| `Warning` | A retried attempt (transient failure or cooperative timeout), a poison message given up on, a broker-initiated consumer cancel, channel/connection shutdown, channel callback exceptions, the first recovery attempts, a dead-letter envelope returned by the broker as unroutable (before the re-declare), a shutdown that could not get hold of a running recovery in time, topology adopted with different arguments, per-message timeouts and cancellations inside a temporary run |
+| `Error` | A delivery that is dead-lettered (handler exception, deserialization failure, abandoned handler), a dead-letter envelope that could not be written or that stays unroutable after the dead-letter topology was re-declared (the message goes back to the queue), a failed re-declare of that topology, a recovery that keeps failing (third attempt onwards), a temporary-run handler that throws, connection callback exceptions |
+| `Warning` | A poison message given up on, a broker-initiated consumer cancel, channel/connection shutdown, channel callback exceptions, the first recovery attempts, a dead-letter envelope returned by the broker as unroutable (before the re-declare), a shutdown that could not get hold of a running recovery in time, topology adopted with different arguments, per-message timeouts and cancellations inside a temporary run |
 | `Information` | Startup facts (reprocessor enabled, parking queue created), a successful recovery, reprocessor cycle summaries |
 | `Debug` | Each publish, reprocessor details |
 
@@ -56,7 +56,7 @@ so a log platform can filter on the prefix and facet on the fields. Levels:
 log enrichers, the console logger with `IncludeScopes = true`) attach those fields to **the handler's own log lines** as well
 as the library's, so a handler's `logger.LogWarning("payment declined")` can be tied back to its queue and message without
 a tracer. The terminal failure line names the reason (`handler_error`, `timeout`, `abandoned`),
-the attempt count, `Redelivered`, `DeliveryCount` and `ReprocessAttempts`, and carries the exception. A message that
+`Redelivered`, `DeliveryCount` and `ReprocessAttempts`, and carries the exception. A message that
 cannot be deserialized and a poison message have their own line (`Error` and `Warning` respectively), written
 before any handler attempt.
 
@@ -67,14 +67,13 @@ before any handler attempt.
 | `easyrabbitflow.messages.published` | Counter | `destination` | Messages in operations reported successful under the selected routing policy. A failed batch contributes zero even if some messages were delivered |
 | `easyrabbitflow.messages.publish_failures` | Counter | `destination` | Failed publish operations (including mandatory returns); not a count of messages lost |
 | `easyrabbitflow.messages.consumed` | Counter | `queue`, `outcome`, `reason` | Messages reaching a terminal consume state (`success` / `failure`). On failures, `reason` says why: `handler_error`, `timeout` (cooperative handler timeout), `abandoned` (stuck-handler watchdog), `poison` (`MaxBrokerDeliveries` reached), `deserialize` (v8.4.0) |
-| `easyrabbitflow.messages.retried` | Counter | `queue` | In-process retry attempts (transient failures / per-attempt timeouts) |
 | `easyrabbitflow.messages.dead_lettered` | Counter | `queue` | Confirmed envelope publications or native dead-letter requests; native requests do not confirm arrival at the DLQ |
 | `easyrabbitflow.messages.reprocessed` | Counter | `queue` | Messages re-enqueued from the DLQ by the reprocessor |
 | `easyrabbitflow.messages.parked` | Counter | `queue`, `reason` | Parking events (`exhausted` / `permanent` / `malformed`): exhausted counts after transfer; permanent/malformed counts before the attempt and can include failures |
 | `easyrabbitflow.messages.discarded` | Counter | `queue`, `reason` | Messages dropped by the reprocessor instead of parked when `FinalAction = Discard` (`exhausted` / `permanent`) |
 | `easyrabbitflow.messages.poisoned` | Counter | `queue` | Deliveries dead-lettered without invoking the handler because the broker had already returned them `MaxBrokerDeliveries` times (`x-delivery-count`, quorum queues) |
 | `easyrabbitflow.consumer.cancellations` | Counter | `queue` | Broker-initiated consumer cancellations (`basic.cancel` with the channel still open: queue deleted, node gone, or a quorum-queue consumer timeout on RabbitMQ 4.3+) that triggered a re-subscribe |
-| `easyrabbitflow.consumer.message.duration` | Histogram (s) | `queue`, `outcome` | End-to-end processing time per delivery, including in-process retries |
+| `easyrabbitflow.consumer.message.duration` | Histogram (s) | `queue`, `outcome` | End-to-end processing time per delivery |
 | `easyrabbitflow.temporary.messages.processed` | Counter | `destination`, `outcome` | Messages of [temporary runs](temporary-processing.md) that reached a final state (`success` / `failure`, the latter including publish failures and messages never processed because the run was interrupted). `destination` is the stable `{prefix}-temp-queue`, never the per-run queue name (v9.0.0) |
 | `easyrabbitflow.consumer.active_handlers` | Observable gauge | `queue`, `consumer` | Deliveries being handled right now, per consumer registration; compare with the registration's `PrefetchCount` to see saturation (v9.0.0) |
 | `easyrabbitflow.consumer.status` | Observable gauge | `queue`, `consumer`, `status` | Always `1`; `status` is the registration's current state (`starting`, `running`, `recovering`, `faulted`, `stopping`, `stopped`, `disabled`). Alert on `status` other than `running` (v9.0.0) |

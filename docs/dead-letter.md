@@ -108,7 +108,7 @@ The shape is the public type `DeadLetterEnvelope` so dead-letter messages can be
 
 ## Dead-Letter Reprocessor
 
-The **dead-letter reprocessor** is the library's retry mechanism: attach it to a consumer and it runs on a fixed cadence, drains the consumer's auto-generated dead-letter queue, and re-publishes each transient failure to the main queue until a maximum attempt count is reached — without holding the original delivery open between cycles. During a cycle, a fetched DLQ message remains unacknowledged until its transfer is confirmed. (In-process retries, `ConfigureRetryPolicy`, are deprecated since v8.4.0.)
+The **dead-letter reprocessor** is the library's retry mechanism: attach it to a consumer and it runs on a fixed cadence, drains the consumer's auto-generated dead-letter queue, and re-publishes each transient failure to the main queue until a maximum attempt count is reached — without holding the original delivery open between cycles. During a cycle, a fetched DLQ message remains unacknowledged until its transfer is confirmed. In-process retries (`ConfigureRetryPolicy`) were removed in v9.0.0: a delivery gets one handler attempt.
 
 ```csharp
 cfg.AddConsumer<OrderConsumer>("orders-queue", c =>
@@ -119,7 +119,7 @@ cfg.AddConsumer<OrderConsumer>("orders-queue", c =>
     c.ConfigureDeadLetterReprocess(r =>
     {
         r.Enabled = true;
-        r.MaxReprocessAttempts = 5;                      // re-enqueues DLQ → main (⇒ up to 6 deliveries absent redeliveries/in-process retries)
+        r.MaxReprocessAttempts = 5;                      // re-enqueues DLQ → main (⇒ up to 6 deliveries absent broker redeliveries)
         r.Interval = TimeSpan.FromHours(3);              // run every 3 hours
         // r.MaxMessagesPerCycle = 500;                  // optional safety cap; defaults to int.MaxValue (drain entire snapshot)
         // r.FinalAction = DeadLetterFinalAction.Discard; // drop exhausted/permanent instead of parking (default: Park)
@@ -173,8 +173,8 @@ Note that a parking queue with a TTL and no dead-letter target drops expired mes
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
 | `Enabled` | bool | `true` | Whether the reprocessor is active for this consumer |
-| `MaxReprocessAttempts` | int | `3` | Maximum **re-enqueues** from DLQ back to main queue. Counts reprocesses only — not the original delivery — so `N` allows `N + 1` processing deliveries before parking in the normal path. In-process retries and broker redeliveries can cause additional handler executions. Minimum `1`. |
-| `Interval` | TimeSpan | `3h` | Time between reprocessor runs. **Minimum 10 minutes** (hard floor — use the in-handler `RetryPolicy` for tighter retry cadences). The first cycle runs one full `Interval` **after startup** — with the default, nothing is reprocessed during the first 3 hours. |
+| `MaxReprocessAttempts` | int | `3` | Maximum **re-enqueues** from DLQ back to main queue. Counts reprocesses only — not the original delivery — so `N` allows `N + 1` processing deliveries before parking in the normal path. Broker redeliveries can cause additional handler executions. Minimum `1`. |
+| `Interval` | TimeSpan | `3h` | Time between reprocessor runs. **Minimum 10 minutes** (hard floor — a retry that has to happen sooner belongs inside the handler). The first cycle runs one full `Interval` **after startup** — with the default, nothing is reprocessed during the first 3 hours. |
 | `MaxMessagesPerCycle` | int | `int.MaxValue` | Limits fetches to the smaller of this value and the initial ready-message count. This bounds work; concurrent consumers or reprocessors can change which messages are fetched. |
 | `FinalAction` | `DeadLetterFinalAction` | `Park` | What to do with terminal **exhausted**/**permanent** messages: `Park` (move to the parking queue) or `Discard` (ack off the DLQ and drop). Does **not** apply to malformed or poisoned messages, which are always parked. |
 | `ParkingMessageTtl` | TimeSpan? | `null` | When set, the parking queue is created with `x-message-ttl` so parked messages age out after this duration. Applies only on a queue the reprocessor creates; an existing queue is adopted as-is. Must be greater than zero. |
@@ -186,7 +186,7 @@ Note that a parking queue with a TTL and no dead-letter target drops expired mes
 - Each cycle opens its own short-lived connection (named `reprocessor_{queue}`) and closes it when the cycle ends — periodic connection churn in the management UI is expected.
 - Forces `ExtendDeadletterMessage = true` so the envelope (including `reprocessAttempts`) is available — a warning is logged if you set it to `false`.
 - Operates only on the auto-generated dead-letter queue (`{queue}-deadletter`). Any [Dead-Letter Replicas](#dead-letter-replicas) bound to the same DLX are independent and never drained by the reprocessor.
-- **Only transient failures are reprocessed.** A message is eligible only if its envelope's `isTransient` flag is `true` — classified at failure time by the same rules the in-handler `RetryPolicy` uses (see [Transient Exceptions](transient-exceptions.md#transient-exceptions-and-custom-retry-logic)): `RabbitFlowTransientException` and derived types, cancellation/timeout, and transient HTTP failures. Permanent failures (validation, deserialization, business-rule violations) are moved to the parking queue so they remain visible for inspection without churning through the DLQ. Envelopes from older versions (without the flag) fall back to exact type-name matching.
+- **Only transient failures are reprocessed.** A message is eligible only if its envelope's `isTransient` flag is `true` — classified at failure time (see [Transient Exceptions](transient-exceptions.md#transient-exceptions-and-custom-retry-logic)): `RabbitFlowTransientException` and derived types, cancellation/timeout, and transient HTTP failures. Permanent failures (validation, deserialization, business-rule violations) are moved to the parking queue so they remain visible for inspection without churning through the DLQ. Envelopes from older versions (without the flag) fall back to exact type-name matching.
 - Counter persistence: the reprocessor sets the AMQP header `x-reprocess-attempts` on every message it re-publishes. The consumer reads this header on receipt and seeds the new envelope with that count if processing fails again, so the counter survives the full cycle DLQ → main → DLQ.
 - **AMQP properties are restored on replay.** The envelope captures the original message's `DeliveryMode`, `Type`, `AppId`, `Priority`, `ContentType`, `ReplyTo`, and headers (including `traceparent`) at failure time, and the reprocessor restores them when re-enqueueing — a persistent message stays persistent after a replay. Header values are preserved as strings (binary values are decoded as UTF-8).
 

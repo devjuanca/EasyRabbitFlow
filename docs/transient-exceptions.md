@@ -1,13 +1,13 @@
 ## Transient Exceptions and Custom Retry Logic
 
-EasyRabbitFlow distinguishes between **transient** failures (worth retrying) and **permanent** failures (drop straight to the dead-letter queue). The same set is honored by both the in-handler `RetryPolicy` and the [Dead-Letter Reprocessor](dead-letter.md#dead-letter-reprocessor).
+EasyRabbitFlow distinguishes between **transient** failures (worth retrying) and **permanent** failures (drop straight to the dead-letter queue). The classification is recorded in the dead-letter envelope and decides what the [Dead-Letter Reprocessor](dead-letter.md#dead-letter-reprocessor) does with the message: transient failures are re-enqueued, permanent ones are parked or discarded.
 
 ### Exceptions auto-recognized as transient
 
 | Exception type | When it fires |
 |---|---|
 | `RabbitFlowTransientException` **and any derived type** | Explicitly thrown by your consumer to signal a retryable error |
-| `OperationCanceledException` / `TaskCanceledException` | Per-attempt timeout (`ConsumerSettings.Timeout`), cooperative cancellations, `HttpClient.Timeout` |
+| `OperationCanceledException` / `TaskCanceledException` | Handler timeout (`ConsumerSettings.Timeout`), cooperative cancellations, `HttpClient.Timeout` |
 | `TimeoutException` | Classic timeout signal from drivers and clients |
 | `HttpRequestException` with **no response** | Connection refused, DNS failure or socket reset; the remote operation may already have run even when no response was received |
 | `HttpRequestException` with status **408, 429, 502, 503, 504** | Rate limiting and upstream/gateway unavailability — waiting helps |
@@ -70,7 +70,6 @@ public class NotificationConsumer : IRabbitFlowConsumer<NotificationEvent>
 
 | Exception | Purpose |
 |-----------|---------|
-| `RabbitFlowTransientException` | User-facing marker. Throw it from your handler to signal a retryable error to both the in-handler retry policy and the dead-letter reprocessor. |
+| `RabbitFlowTransientException` | User-facing marker. Throw it from your handler to signal a retryable error to the dead-letter reprocessor. |
 | `RabbitFlowException` | General library error; not directly transient, but a transient inner exception can make the chain retryable. |
-| `RabbitFlowOverRetriesException` | Legacy type kept for backward compatibility; no longer thrown. When retries are exhausted, the dead-letter envelope records the **last real exception** instead. |
 
