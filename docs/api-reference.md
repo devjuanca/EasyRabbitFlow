@@ -8,6 +8,7 @@
 | `IRabbitFlowState` | Singleton | Query queue metadata |
 | `IRabbitFlowTemporary` | Singleton | Temporary batch processing |
 | `IRabbitFlowPurger` | Singleton | Purge queue messages |
+| `IRabbitFlowConsumerMonitor` | Singleton | Read the [runtime state](observability.md#consumer-monitor) of this application's consumers (status, active handlers, recoveries, last error) |
 | `IRabbitFlowConsumer<TEvent>` | Transient | Your consumer implementations — resolved per message from a fresh DI scope |
 | `ConsumerHostedService` | Hosted | Background consumer lifecycle (via `UseRabbitFlowConsumers`) |
 | `DeadLetterReprocessorHostedService` | Hosted | [Dead-letter reprocessor](dead-letter.md#dead-letter-reprocessor) cycles (via `UseRabbitFlowConsumers`) |

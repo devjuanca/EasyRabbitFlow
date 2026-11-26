@@ -1,3 +1,4 @@
+using EasyRabbitFlow.Settings;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -68,6 +69,92 @@ namespace EasyRabbitFlow.Services
 
         internal static readonly Histogram<double> ConsumeDuration = Meter.CreateHistogram<double>(
             "easyrabbitflow.consumer.message.duration", "s", "End-to-end processing time per delivered message, including in-process retries.");
+
+        // Observable instruments: read from the consumer monitors only when a metrics collector asks, so they add
+        // nothing to message handling.
+        internal static readonly ObservableGauge<int> ConsumerActiveHandlers = Meter.CreateObservableGauge(
+            "easyrabbitflow.consumer.active_handlers", ObserveActiveHandlers, "{handler}", "Deliveries being handled right now, per consumer registration.");
+
+        internal static readonly ObservableGauge<int> ConsumerStatusGauge = Meter.CreateObservableGauge(
+            "easyrabbitflow.consumer.status", ObserveConsumerStatus, "{consumer}", "Always 1; the 'status' tag carries the consumer's current lifecycle state (running, recovering, faulted, ...).");
+
+        private static readonly object MonitorsSync = new object();
+
+        private static RabbitFlowConsumerMonitor[] _monitors = Array.Empty<RabbitFlowConsumerMonitor>();
+
+        internal static void RegisterMonitor(RabbitFlowConsumerMonitor monitor)
+        {
+            lock (MonitorsSync)
+            {
+                if (Array.IndexOf(_monitors, monitor) >= 0)
+                {
+                    return;
+                }
+
+                var updated = new RabbitFlowConsumerMonitor[_monitors.Length + 1];
+
+                Array.Copy(_monitors, updated, _monitors.Length);
+
+                updated[_monitors.Length] = monitor;
+
+                _monitors = updated;
+            }
+        }
+
+        internal static void UnregisterMonitor(RabbitFlowConsumerMonitor monitor)
+        {
+            lock (MonitorsSync)
+            {
+                var index = Array.IndexOf(_monitors, monitor);
+
+                if (index < 0)
+                {
+                    return;
+                }
+
+                var updated = new RabbitFlowConsumerMonitor[_monitors.Length - 1];
+
+                Array.Copy(_monitors, 0, updated, 0, index);
+
+                Array.Copy(_monitors, index + 1, updated, index, _monitors.Length - index - 1);
+
+                _monitors = updated;
+            }
+        }
+
+        private static IEnumerable<Measurement<int>> ObserveActiveHandlers()
+        {
+            foreach (var monitor in _monitors)
+            {
+                foreach (var consumer in monitor.GetConsumers())
+                {
+                    if (consumer.Status == ConsumerStatus.Disabled)
+                    {
+                        continue;
+                    }
+
+                    yield return new Measurement<int>(
+                        consumer.ActiveHandlers,
+                        new KeyValuePair<string, object?>("queue", consumer.QueueName),
+                        new KeyValuePair<string, object?>("consumer", consumer.ConsumerType.Name));
+                }
+            }
+        }
+
+        private static IEnumerable<Measurement<int>> ObserveConsumerStatus()
+        {
+            foreach (var monitor in _monitors)
+            {
+                foreach (var consumer in monitor.GetConsumers())
+                {
+                    yield return new Measurement<int>(
+                        1,
+                        new KeyValuePair<string, object?>("queue", consumer.QueueName),
+                        new KeyValuePair<string, object?>("consumer", consumer.ConsumerType.Name),
+                        new KeyValuePair<string, object?>("status", consumer.Status.ToString().ToLowerInvariant()));
+                }
+            }
+        }
 
         /// <summary>
         /// True when there is an ambient W3C activity whose context should be propagated,

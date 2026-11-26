@@ -30,6 +30,15 @@ namespace EasyRabbitFlow.Services
         /// queue has no consumers attached.
         /// </summary>
         public bool RequireConsumers { get; set; }
+
+        /// <summary>
+        /// When <c>true</c>, the check also looks at the consumers registered in <b>this application</b> (through
+        /// <see cref="IRabbitFlowConsumerMonitor"/>, without asking the broker): a consumer that is down for good
+        /// (<see cref="ConsumerStatus.Faulted"/>) reports the registration's failure status (unhealthy by default),
+        /// and one that is still starting or recovering reports <see cref="HealthStatus.Degraded"/>.
+        /// Disabled and stopped consumers are ignored. Default is <c>false</c>.
+        /// </summary>
+        public bool RequireRunningConsumers { get; set; }
     }
 
     internal sealed class RabbitFlowHealthCheck : IHealthCheck
@@ -38,11 +47,15 @@ namespace EasyRabbitFlow.Services
 
         private readonly RabbitFlowHealthCheckOptions _options;
 
-        public RabbitFlowHealthCheck(IRabbitFlowState state, RabbitFlowHealthCheckOptions options)
+        private readonly IRabbitFlowConsumerMonitor? _monitor;
+
+        public RabbitFlowHealthCheck(IRabbitFlowState state, RabbitFlowHealthCheckOptions options, IRabbitFlowConsumerMonitor? monitor = null)
         {
             _state = state;
 
             _options = options;
+
+            _monitor = monitor;
         }
 
         public async Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
@@ -78,6 +91,23 @@ namespace EasyRabbitFlow.Services
                     if (_options.MaxReadyMessages.HasValue && queue.MessageCount > _options.MaxReadyMessages.Value)
                     {
                         degraded.Add($"Queue '{queue.QueueName}' backlog is {queue.MessageCount} (threshold {_options.MaxReadyMessages.Value}).");
+                    }
+                }
+
+                if (_options.RequireRunningConsumers && _monitor != null)
+                {
+                    foreach (var consumer in _monitor.GetConsumers())
+                    {
+                        data[$"{consumer.QueueName}.{consumer.ConsumerType.Name}.status"] = consumer.Status.ToString();
+
+                        if (consumer.Status == ConsumerStatus.Faulted)
+                        {
+                            missing.Add($"Consumer {consumer.ConsumerType.Name} on queue '{consumer.QueueName}' is down and will not recover ({consumer.LastError ?? "no error recorded"}).");
+                        }
+                        else if (consumer.Status == ConsumerStatus.Starting || consumer.Status == ConsumerStatus.Recovering)
+                        {
+                            degraded.Add($"Consumer {consumer.ConsumerType.Name} on queue '{consumer.QueueName}' is {consumer.Status.ToString().ToLowerInvariant()}.");
+                        }
                     }
                 }
 
@@ -132,7 +162,7 @@ namespace EasyRabbitFlow.Services
 
             builder.Add(new HealthCheckRegistration(
                 name,
-                serviceProvider => new RabbitFlowHealthCheck(serviceProvider.GetRequiredService<IRabbitFlowState>(), options),
+                serviceProvider => new RabbitFlowHealthCheck(serviceProvider.GetRequiredService<IRabbitFlowState>(), options, serviceProvider.GetService<IRabbitFlowConsumerMonitor>()),
                 failureStatus,
                 tags));
 

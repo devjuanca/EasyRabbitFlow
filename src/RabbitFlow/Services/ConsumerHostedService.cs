@@ -25,6 +25,8 @@ namespace EasyRabbitFlow.Services
 
         private readonly List<ConsumerInstance> _instances = new List<ConsumerInstance>();
 
+        private RabbitFlowConsumerMonitor? _monitor;
+
         private int _stopped;
 
         public ConsumerHostedService(IServiceProvider root, ILogger<ConsumerHostedService> logger)
@@ -49,6 +51,8 @@ namespace EasyRabbitFlow.Services
 
             var hostSettings = _root.GetService<HostSettings>() ?? new HostSettings();
 
+            _monitor = _root.GetService<RabbitFlowConsumerMonitor>();
+
             foreach (var marker in markers)
             {
                 var settingsObj = marker.SettingsInstance;
@@ -56,12 +60,14 @@ namespace EasyRabbitFlow.Services
                 if (!settingsObj.Enable)
                 {
                     _logger.LogInformation("[RABBIT-FLOW]: Consumer for {Consumer} is disabled. Skipping.", marker.ConsumerType.Name);
+                    RegisterDisabled(marker);
                     continue;
                 }
 
                 if (string.IsNullOrWhiteSpace(settingsObj.QueueName))
                 {
                     _logger.LogWarning("[RABBIT-FLOW]: Empty QueueName for {Consumer}. Avoiding.", marker.ConsumerType.Name);
+                    RegisterDisabled(marker);
                     continue;
                 }
 
@@ -69,8 +75,30 @@ namespace EasyRabbitFlow.Services
 
                 _instances.Add(instance);
 
+                // Registered before it starts, so a consumer that is still setting up is already visible.
+                _monitor?.Register(instance.Snapshot);
+
                 await instance.StartAsync(cancellationToken);
             }
+        }
+
+        // A registration that is never started still shows up in the monitor, as Disabled.
+        private void RegisterDisabled(IConsumerSettingsMarker marker)
+        {
+            if (_monitor == null)
+            {
+                return;
+            }
+
+            var settings = marker.SettingsInstance;
+
+            var queueName = settings.QueueName ?? string.Empty;
+
+            var consumerId = settings.ConsumerId ?? queueName;
+
+            var state = new ConsumerStateTracker(ConsumerStatus.Disabled);
+
+            _monitor.Register(() => state.Snapshot(queueName, marker.ConsumerType, consumerId, 0, settings.PrefetchCount));
         }
 
         public async Task StopAsync(CancellationToken cancellationToken)
@@ -90,6 +118,8 @@ namespace EasyRabbitFlow.Services
                 {
                 }
             }
+
+            _monitor?.StopReportingMetrics();
         }
     }
 
@@ -122,6 +152,7 @@ namespace EasyRabbitFlow.Services
         private readonly SemaphoreSlim _channelGate = new SemaphoreSlim(1, 1);
         private readonly ConsumerRecoveryGate _recoveryGate = new ConsumerRecoveryGate();
         private readonly SemaphoreSlim _prefetchSemaphore;
+        private readonly ConsumerStateTracker _state = new ConsumerStateTracker(ConsumerStatus.Starting);
 
         // Cancelled by StopAsync. A delivery waiting for a prefetch slot does so on the client's consumer dispatcher;
         // closing the channel waits for that dispatcher to drain, so a waiter left behind (slot held by a handler
@@ -265,6 +296,24 @@ namespace EasyRabbitFlow.Services
             }
         }
 
+        // Every delivery being handled holds one slot of the prefetch semaphore, so the handlers running right now
+        // are the slots in use: no counter is kept per message.
+        public ConsumerRuntimeState Snapshot()
+        {
+            int activeHandlers;
+
+            try
+            {
+                activeHandlers = Math.Min(_prefetch, Math.Max(0, _prefetch - _prefetchSemaphore.CurrentCount));
+            }
+            catch (ObjectDisposedException)
+            {
+                activeHandlers = 0;
+            }
+
+            return _state.Snapshot(_queueName, _consumerType, _consumerId, activeHandlers, _prefetch);
+        }
+
         public async Task StartAsync(CancellationToken cancellationToken)
         {
             _lifetimeCt = cancellationToken;
@@ -280,9 +329,14 @@ namespace EasyRabbitFlow.Services
                 await EnsureConnectionAsync(cancellationToken);
 
                 await EnsureChannelAsync(cancellationToken);
+
+                // Only from Starting: a recovery that began in the meantime owns the state from then on.
+                _state.TrySet(ConsumerStatus.Starting, ConsumerStatus.Running);
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
+                _state.RecordError(ex);
+
                 // A consumer that fails to set up (topology declare, bind, consume) must not bring the whole host
                 // down at startup: one broken consumer should not leave the entire application unable to start.
                 // Log it and, when recovery is enabled, keep retrying in the background; otherwise the consumer
@@ -298,6 +352,10 @@ namespace EasyRabbitFlow.Services
                 {
                     _ = TriggerRecoveryAsync();
                 }
+                else
+                {
+                    _state.Set(ConsumerStatus.Faulted);
+                }
             }
         }
 
@@ -309,6 +367,8 @@ namespace EasyRabbitFlow.Services
             }
 
             _stopping = true;
+
+            _state.Set(ConsumerStatus.Stopping);
 
             try { _stopCts.Cancel(); } catch (ObjectDisposedException) { }
 
@@ -416,6 +476,8 @@ namespace EasyRabbitFlow.Services
             try { _prefetchSemaphore.Dispose(); } catch (ObjectDisposedException) { }
             try { _recoveryGate.Dispose(); } catch (ObjectDisposedException) { }
             _stopCts.Dispose();
+
+            _state.Set(ConsumerStatus.Stopped);
         }
 
         private async Task EnsureConnectionAsync(CancellationToken ct)
@@ -1524,8 +1586,17 @@ namespace EasyRabbitFlow.Services
         {
             _logger.LogWarning("[RABBIT-FLOW]: Channel shutdown for {Consumer}. ReplyCode: {Code}, ReplyText: {Text}", _consumerType.Name, args.ReplyCode, args.ReplyText);
 
-            if (_stopping || _rebuilding || !_recoveryEnabled || args.Initiator == ShutdownInitiator.Application)
+            if (_stopping || _rebuilding || args.Initiator == ShutdownInitiator.Application)
             {
+                return Task.CompletedTask;
+            }
+
+            _state.RecordError($"Channel shutdown: {args.ReplyCode} {args.ReplyText}");
+
+            if (!_recoveryEnabled)
+            {
+                _state.Set(ConsumerStatus.Faulted);
+
                 return Task.CompletedTask;
             }
 
@@ -1561,8 +1632,12 @@ namespace EasyRabbitFlow.Services
 
             RabbitFlowDiagnostics.ConsumerCancellations.Add(1, new KeyValuePair<string, object?>("queue", _queueName));
 
+            _state.RecordError("The broker cancelled the consumer without closing its channel.");
+
             if (!_recoveryEnabled)
             {
+                _state.Set(ConsumerStatus.Faulted);
+
                 return Task.CompletedTask;
             }
 
@@ -1595,8 +1670,17 @@ namespace EasyRabbitFlow.Services
         {
             _logger.LogWarning("[RABBIT-FLOW]: Connection shutdown for {Consumer}. ReplyCode: {Code}, ReplyText: {Text}", _consumerType.Name, args.ReplyCode, args.ReplyText);
 
-            if (_stopping || _rebuilding || !_recoveryEnabled || args.Initiator == ShutdownInitiator.Application)
+            if (_stopping || _rebuilding || args.Initiator == ShutdownInitiator.Application)
             {
+                return Task.CompletedTask;
+            }
+
+            _state.RecordError($"Connection shutdown: {args.ReplyCode} {args.ReplyText}");
+
+            if (!_recoveryEnabled)
+            {
+                _state.Set(ConsumerStatus.Faulted);
+
                 return Task.CompletedTask;
             }
 
@@ -1659,6 +1743,8 @@ namespace EasyRabbitFlow.Services
                 return;
             }
 
+            _state.Set(ConsumerStatus.Recovering);
+
             try
             {
                 int attempt = 0;
@@ -1691,6 +1777,8 @@ namespace EasyRabbitFlow.Services
                             continue;
                         }
 
+                        _state.RecoverySucceeded();
+
                         _logger.LogInformation("[RABBIT-FLOW]: Consumer {Consumer} recovered after {Attempts} attempt(s).", _consumerType.Name, attempt);
                         return;
                     }
@@ -1700,6 +1788,8 @@ namespace EasyRabbitFlow.Services
                     }
                     catch (Exception ex)
                     {
+                        _state.RecordError(ex);
+
                         var cap = Math.Max(30_000, _recoveryBaseDelayMs);
                         var delay = Math.Min(_recoveryBaseDelayMs * (int)Math.Pow(2, Math.Min(attempt - 1, 6)), cap);
 

@@ -1,6 +1,7 @@
 ﻿using EasyRabbitFlow.Services;
 using EasyRabbitFlow.Settings;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using System;
 
 namespace EasyRabbitFlow
@@ -22,6 +23,7 @@ namespace EasyRabbitFlow
         ///   <item><description><see cref="IRabbitFlowTemporary"/> for temporary queue handling.</description></item>
         ///   <item><description><see cref="IRabbitFlowPurger"/> for queue purging.</description></item>
         ///   <item><description><see cref="IRabbitFlowState"/> for internal flow management.</description></item>
+        ///   <item><description><see cref="IRabbitFlowConsumerMonitor"/> for reading the runtime state of the registered consumers.</description></item>
         /// </list>
         /// Use this when you need RabbitFlow features like publishing or purging without consumer auto-registration.
         /// </remarks>
@@ -40,6 +42,11 @@ namespace EasyRabbitFlow
             services.AddSingleton<IRabbitFlowTemporary, RabbitFlowTemporary>();
 
             services.AddSingleton<IRabbitFlowPurger, RabbitFlowPurger>();
+
+            // One monitor per container: the consumer host fills it and IRabbitFlowConsumerMonitor reads it.
+            services.TryAddSingleton<RabbitFlowConsumerMonitor>();
+
+            services.TryAddSingleton<IRabbitFlowConsumerMonitor>(sp => sp.GetRequiredService<RabbitFlowConsumerMonitor>());
 
             return services;
         }
