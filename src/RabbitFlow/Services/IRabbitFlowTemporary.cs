@@ -9,7 +9,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Runtime.CompilerServices;
-using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -390,6 +389,11 @@ namespace EasyRabbitFlow.Services
 
             var _queue = $"{traceDestination}-{executionId}";
 
+            // Metric tags, built once per run. The destination is the stable name, never the per-run queue.
+            var destinationTag = new KeyValuePair<string, object?>("destination", traceDestination);
+            var successTag = new KeyValuePair<string, object?>("outcome", "success");
+            var failureTag = new KeyValuePair<string, object?>("outcome", "failure");
+
             // effectiveCt = caller token + optional whole-run timeout; governs handlers and every internal wait.
             using var runTimeoutCts = options.RunTimeout.HasValue ? new CancellationTokenSource(options.RunTimeout.Value) : null;
 
@@ -493,6 +497,7 @@ namespace EasyRabbitFlow.Services
                 }
 
                 Interlocked.Increment(ref processed);
+                RabbitFlowDiagnostics.TemporaryProcessedMessages.Add(1, destinationTag, success ? successTag : failureTag);
                 // Terminal state reached: hand the in-flight permit back so the producer can pull the next element.
                 inFlight?.Release();
                 TryComplete();
@@ -708,7 +713,7 @@ namespace EasyRabbitFlow.Services
                     if (!knownCount.HasValue) Interlocked.Increment(ref maxMessages);
                     try
                     {
-                        var body = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(msg, _jsonOptions));
+                        var body = JsonSerializer.SerializeToUtf8Bytes(msg, _jsonOptions);
                         await channelGate.WaitAsync(producerCt).ConfigureAwait(false);
                         try
                         {
@@ -729,6 +734,7 @@ namespace EasyRabbitFlow.Services
                     {
                         Interlocked.Increment(ref failed);
                         Interlocked.Increment(ref publishFailed);
+                        RabbitFlowDiagnostics.TemporaryProcessedMessages.Add(1, destinationTag, failureTag);
                         // Never published, so no handler will ever release this element's permit: do it here.
                         inFlight?.Release();
                         runErrors.Enqueue(TemporaryRunError.FromException(TemporaryRunErrorStage.Publish, ex, _queue, messageIndex: index));
@@ -822,6 +828,8 @@ namespace EasyRabbitFlow.Services
                 if (unaccounted > 0)
                 {
                     Interlocked.Add(ref failed, unaccounted);
+
+                    RabbitFlowDiagnostics.TemporaryProcessedMessages.Add(unaccounted, destinationTag, failureTag);
 
                     if (Volatile.Read(ref connectionLost) == 1)
                     {

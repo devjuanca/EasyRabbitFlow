@@ -101,6 +101,63 @@ public class TemporaryTests
     }
 
     [Fact]
+    public async Task RunAsync_CountsEachMessageOnce_InTheProcessedMetric()
+    {
+        var sp = _fixture.BuildServiceProvider();
+        var temporary = sp.GetRequiredService<IRabbitFlowTemporary>();
+        var prefix = $"metric-{Guid.NewGuid():N}";
+        var destination = $"{prefix}-temp-queue";
+
+        long succeeded = 0;
+        long failed = 0;
+
+        using var listener = new System.Diagnostics.Metrics.MeterListener();
+
+        listener.InstrumentPublished = (instrument, l) =>
+        {
+            if (instrument.Meter.Name == RabbitFlowDiagnostics.MeterName && instrument.Name == "easyrabbitflow.temporary.messages.processed")
+            {
+                l.EnableMeasurementEvents(instrument);
+            }
+        };
+
+        listener.SetMeasurementEventCallback<long>((_, value, tags, _) =>
+        {
+            string? tagDestination = null;
+            string? tagOutcome = null;
+
+            foreach (var tag in tags)
+            {
+                if (tag.Key == "destination") tagDestination = tag.Value?.ToString();
+                if (tag.Key == "outcome") tagOutcome = tag.Value?.ToString();
+            }
+
+            // Other tests' runs use other prefixes: only this run's destination is counted.
+            if (tagDestination != destination)
+            {
+                return;
+            }
+
+            if (tagOutcome == "success") Interlocked.Add(ref succeeded, value);
+            if (tagOutcome == "failure") Interlocked.Add(ref failed, value);
+        });
+
+        listener.Start();
+
+        var messages = Enumerable.Range(0, 6).Select(i => new TestEvent { Id = i.ToString() }).ToList();
+
+        var result = await temporary.RunAsync(
+            messages,
+            (msg, _) => msg.Id is "2" or "4" ? throw new InvalidOperationException("boom") : Task.CompletedTask,
+            options: new RunTemporaryOptions { QueuePrefixName = prefix, PrefetchCount = 3 });
+
+        Assert.Equal(4, result.SucceededMessages);
+        Assert.Equal(2, result.FailedMessages);
+        Assert.Equal(4, Interlocked.Read(ref succeeded));
+        Assert.Equal(2, Interlocked.Read(ref failed));
+    }
+
+    [Fact]
     public async Task RunAsync_CompletionCallbackInvoked()
     {
         // Arrange

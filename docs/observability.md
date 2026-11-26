@@ -1,6 +1,6 @@
 ## Observability
 
-EasyRabbitFlow is OpenTelemetry-ready out of the box: spans through an `ActivitySource` and metrics through a `Meter`, both named `EasyRabbitFlow`, plus a native health check. Activity creation depends on listeners and their sampling decisions; logging, header propagation and instrumentation checks still have a cost. Instrumentation covers publishing, consuming, and the dead-letter path. [Temporary batch runs](temporary-processing.md#tracing-tracingmode) emit one span per message (v8.4.1) but no metrics; their counters come from the `TemporaryRunResult`.
+EasyRabbitFlow is OpenTelemetry-ready out of the box: spans through an `ActivitySource` and metrics through a `Meter`, both named `EasyRabbitFlow`, plus a native health check. Activity creation depends on listeners and their sampling decisions; logging, header propagation and instrumentation checks still have a cost. Instrumentation covers publishing, consuming, and the dead-letter path. [Temporary batch runs](temporary-processing.md#tracing-tracingmode) emit one span per message (v8.4.1) and one counter of processed messages (v8.5.0); the detailed counters come from the `TemporaryRunResult`.
 
 ```csharp
 builder.Services.AddOpenTelemetry()
@@ -73,6 +73,7 @@ the attempt count, `Redelivered`, `DeliveryCount` and `ReprocessAttempts`, and c
 | `easyrabbitflow.messages.poisoned` | Counter | `queue` | Deliveries dead-lettered without invoking the handler because the broker had already returned them `MaxBrokerDeliveries` times (`x-delivery-count`, quorum queues) |
 | `easyrabbitflow.consumer.cancellations` | Counter | `queue` | Broker-initiated consumer cancellations (`basic.cancel` with the channel still open: queue deleted, node gone, or a quorum-queue consumer timeout on RabbitMQ 4.3+) that triggered a re-subscribe |
 | `easyrabbitflow.consumer.message.duration` | Histogram (s) | `queue`, `outcome` | End-to-end processing time per delivery, including in-process retries |
+| `easyrabbitflow.temporary.messages.processed` | Counter | `destination`, `outcome` | Messages of [temporary runs](temporary-processing.md) that reached a final state (`success` / `failure`, the latter including publish failures and messages never processed because the run was interrupted). `destination` is the stable `{prefix}-temp-queue`, never the per-run queue name (v8.5.0) |
 | `easyrabbitflow.consumer.active_handlers` | Observable gauge | `queue`, `consumer` | Deliveries being handled right now, per consumer registration; compare with the registration's `PrefetchCount` to see saturation (v8.5.0) |
 | `easyrabbitflow.consumer.status` | Observable gauge | `queue`, `consumer`, `status` | Always `1`; `status` is the registration's current state (`starting`, `running`, `recovering`, `faulted`, `stopping`, `stopped`, `disabled`). Alert on `status` other than `running` (v8.5.0) |
 

@@ -1,6 +1,6 @@
 # Benchmarks
 
-Publisher benchmarks for EasyRabbitFlow, built with [BenchmarkDotNet](https://benchmarkdotnet.org/) against a real
+Publisher and temporary-run benchmarks for EasyRabbitFlow, built with [BenchmarkDotNet](https://benchmarkdotnet.org/) against a real
 RabbitMQ broker. They exist to compare one version of the library with another **on the same machine**; the absolute
 numbers depend on the hardware and on how the broker is reached, so do not read them as what a production deployment
 will see.
@@ -11,7 +11,7 @@ Docker must be running: a RabbitMQ container is started for the run (image `rabb
 suite uses; override it with the `RABBITMQ_IMAGE` environment variable).
 
 ```bash
-# everything (about 8 minutes)
+# everything (about 10 minutes)
 dotnet run -c Release --project benchmarks/EasyRabbitFlow.Benchmarks -- --filter "*"
 
 # one group
@@ -25,7 +25,7 @@ BenchmarkDotNet writes its reports to `BenchmarkDotNet.Artifacts/results/`.
 
 ## What is measured
 
-Every benchmark publishes to one classic durable queue that keeps at most 1,000 messages and drops the oldest
+Every publisher benchmark publishes to one classic durable queue that keeps at most 1,000 messages and drops the oldest
 (`x-max-length = 1000`, `x-overflow = drop-head`), so a long run measures the publish path and not a broker that fills
 up. Messages are transient, with a JSON body of the stated size. Logging is registered without a Debug provider.
 
@@ -34,6 +34,7 @@ up. Messages are transient, with a JSON body of the stated size. Logging is regi
 | `SinglePublishBenchmarks` | one `PublishAsync`, awaited | body of 200 B and 4 KB; `Mandatory` off and on |
 | `ConcurrentPublishBenchmarks` | one message out of 1,000 `PublishAsync` calls issued by several publishers at once | 16 and 64 publishers |
 | `BatchPublishBenchmarks` | one `PublishBatchAsync` call (time and allocation are **per batch**) | 10, 100 and 1,000 messages; `Transactional` and `Confirm`; `Mandatory` off and on |
+| `TemporaryRunBenchmarks` | one message out of an `IRabbitFlowTemporary.RunAsync` over 1,000 messages with a handler that does nothing (the run's own connection and queue are included, spread over the 1,000) | body of 200 B and 4 KB; `PrefetchCount` 10 and 100 |
 
 A benchmark throws if a publish reports failure, so it never measures the error path by accident.
 
@@ -82,6 +83,20 @@ A single publish is one broker round trip, and that round trip is what the time 
 two versions are inside the error. What did change is the allocation per publish, about 0.2 KB lower (7–8 %), from two
 small fixes: the public overloads no longer add a second async state machine, and the Debug log line is skipped when
 Debug logging is off.
+
+### Temporary runs (per message)
+
+| Body | PrefetchCount | v8.4.1 | v8.5.0 | Allocated v8.4.1 → v8.5.0 |
+|---|---:|---:|---:|---|
+| 200 B | 10 | 144 µs ± 14 | 178 µs ± 34 | 2.87 KB → 2.33 KB (−19 %) |
+| 200 B | 100 | 72 µs ± 8 | 78 µs ± 10 | 3.35 KB → 2.76 KB (−18 %) |
+| 4 KB | 10 | 226 µs ± 20 | 254 µs ± 50 | 21.9 KB → 13.8 KB (−37 %) |
+| 4 KB | 100 | 117 µs ± 15 | 133 µs ± 13 | 22.3 KB → 13.9 KB (−38 %) |
+
+The only change measured here is that a message is now serialized straight to UTF-8 bytes instead of to a string that
+was then encoded. It removes the intermediate string — two bytes per character of JSON — from every message, which is
+the drop in allocation. The times of the two versions overlap within their error: a temporary run is dominated by the
+broker round trips, not by serialization. These figures are the baseline for further work on temporary runs.
 
 ### Considered and not done
 

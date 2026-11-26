@@ -70,6 +70,9 @@ namespace EasyRabbitFlow.Services
         internal static readonly Histogram<double> ConsumeDuration = Meter.CreateHistogram<double>(
             "easyrabbitflow.consumer.message.duration", "s", "End-to-end processing time per delivered message, including in-process retries.");
 
+        internal static readonly Counter<long> TemporaryProcessedMessages = Meter.CreateCounter<long>(
+            "easyrabbitflow.temporary.messages.processed", "{message}", "Messages of temporary runs that reached a final state (tag 'outcome' = success | failure).");
+
         // Observable instruments: read from the consumer monitors only when a metrics collector asks, so they add
         // nothing to message handling.
         internal static readonly ObservableGauge<int> ConsumerActiveHandlers = Meter.CreateObservableGauge(

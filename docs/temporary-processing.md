@@ -564,6 +564,8 @@ Notes:
   `messaging.message.conversation_id` (the run's `CorrelationId`) and `easyrabbitflow.temporary.queue` (the
   real queue name, the same value as `TemporaryRunResult.QueueName`).
 
-> **No metrics:** temporary runs don't count toward the [`EasyRabbitFlow` metrics](observability.md#metrics).
-> The `TemporaryRunResult` counters, and the duration and status of each message span, are the observability
-> surface for these runs.
+> **Metrics:** temporary runs don't count toward the publish and consume instruments of the
+> [`EasyRabbitFlow` metrics](observability.md#metrics). They have one counter of their own (v8.5.0),
+> `easyrabbitflow.temporary.messages.processed`, tagged with the stable `{prefix}-temp-queue` destination and an
+> `outcome` of `success` or `failure`; over a run it adds up to `SucceededMessages` and `FailedMessages`. The
+> `TemporaryRunResult` counters, and the duration and status of each message span, remain the detailed view.
