@@ -148,6 +148,8 @@ namespace EasyRabbitFlow.Settings
         /// <summary>
         /// Gets or sets the number of messages that the consumer can prefetch.
         /// Prefetch count determines how many messages the consumer can hold in memory before processing them. 
+        /// It is also the number of handlers that may run at once, so <c>0</c> is not "unlimited" here: it is
+        /// treated as <c>1</c>, with a warning when the consumer starts.
         /// Default is 1.
         /// </summary>
         public ushort PrefetchCount { get; set; } = 1;
@@ -243,15 +245,6 @@ namespace EasyRabbitFlow.Settings
         // owns the topology and reserved-substring suffixes the framework would append never apply).
         internal void Validate()
         {
-            // The prefetch count is also the number of handlers that may run at once, so zero is not "unlimited"
-            // here: the consumer would subscribe and never process a message.
-            if (PrefetchCount == 0)
-            {
-                throw new RabbitFlowException(
-                    $"[RABBIT-FLOW]: Consumer for queue '{QueueName}' sets PrefetchCount = 0, which would leave it subscribed without ever processing a message. " +
-                    "Use a value of 1 or more.");
-            }
-
             if (_autoGenerateSettings != null)
             {
                 ValidateQueueType(_autoGenerateSettings);

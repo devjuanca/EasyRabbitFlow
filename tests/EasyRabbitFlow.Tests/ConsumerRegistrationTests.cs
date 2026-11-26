@@ -134,12 +134,12 @@ public class ConsumerRegistrationTests
     }
 
     [Fact]
-    public void ZeroPrefetchCount_IsRejected()
+    public void ZeroPrefetchCount_IsAcceptedAtRegistration()
     {
-        var ex = Assert.Throws<RabbitFlowException>(() => Register(c => c.AddConsumer<TestConsumer>("orders", cfg => cfg.PrefetchCount = 0)));
+        // Not a registration error: the consumer starts with one slot and a warning (see ConsumerTests).
+        var marker = Assert.Single(Register(c => c.AddConsumer<TestConsumer>("orders", cfg => cfg.PrefetchCount = 0)));
 
-        Assert.Contains("PrefetchCount", ex.Message);
-        Assert.Contains("orders", ex.Message);
+        Assert.Equal(0, marker.SettingsInstance.PrefetchCount);
     }
 
     [Fact]

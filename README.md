@@ -29,7 +29,7 @@
 - **Consumer runtime monitor** — `IRabbitFlowConsumerMonitor.GetConsumers()` returns an immutable snapshot per consumer registration: status (`Starting`, `Running`, `Recovering`, `Faulted`, `Stopping`, `Stopped`, `Disabled`), active handlers, recoveries since startup and the last setup or connection error. The health check gains `RequireRunningConsumers` (a consumer of this application down for good → Unhealthy; starting or recovering → Degraded), and two observable gauges expose the same data (`easyrabbitflow.consumer.status`, `easyrabbitflow.consumer.active_handlers`). Nothing is counted per message. See [Consumer Monitor](docs/observability.md#consumer-monitor).
 - **Independent settings per consumer registration** — a consumer class registered for several queues now keeps its own retry policy, auto-generate settings and dead-letter reprocessor per queue. Before, those were looked up by consumer class, so the last registration's values (exchange, routing key, queue type, reprocessor) silently applied to every queue of that class. See [One consumer class on several queues](docs/consumers.md#one-consumer-class-on-several-queues).
 - **Explicit interface implementations** — a consumer may implement `HandleAsync` explicitly (`Task IRabbitFlowConsumer<TEvent>.HandleAsync(...)`), and a class with other methods named `HandleAsync` no longer fails to register.
-- **Registration mistakes fail at startup** — `AddConsumer` throws a `RabbitFlowException` that names the problem for a class that implements `IRabbitFlowConsumer<TEvent>` for several event types (the first one used to be picked silently), a value-type event, or `PrefetchCount = 0` (which left the consumer subscribed without processing anything). See [Registration rules](docs/consumers.md#registration-rules).
+- **Registration mistakes fail at startup** — `AddConsumer` throws a `RabbitFlowException` that names the problem for a class that implements `IRabbitFlowConsumer<TEvent>` for several event types (the first one used to be picked silently) or a value-type event. `PrefetchCount = 0`, which used to leave the consumer subscribed without processing anything, now runs with one slot and logs a warning. See [Registration rules](docs/consumers.md#registration-rules).
 
 ## What's New in v8.4
 
@@ -299,9 +299,15 @@ A second call throws a `RabbitFlowException` at registration. Before, a second `
 
 **`AddConsumer` rejects registrations that could not work**
 
-It throws a `RabbitFlowException` for `PrefetchCount = 0` (the consumer subscribed and never processed a message), for a consumer class that implements `IRabbitFlowConsumer<TEvent>` for several event types (the first one was picked silently) and for a value-type event.
+It throws a `RabbitFlowException` for a consumer class that implements `IRabbitFlowConsumer<TEvent>` for several event types (the first one was picked silently) and for a value-type event.
 
-**Migration:** use `PrefetchCount` of 1 or more — or `Enable = false` if the intent was a consumer that does not consume — and one consumer class per event type.
+**Migration:** use one consumer class per event type.
+
+**A consumer with `PrefetchCount = 0` now consumes**
+
+`PrefetchCount` is also the number of handlers that may run at once, so with `0` a consumer subscribed and never processed a message. It is now treated as `1`, with a warning in the log when the consumer starts.
+
+**Migration:** if `0` was used to keep a consumer from consuming, use `Enable = false` instead.
 
 **Retry, auto-generate and reprocessor settings belong to each registration**
 

@@ -98,7 +98,7 @@ namespace EasyRabbitFlow.Services
 
             var state = new ConsumerStateTracker(ConsumerStatus.Disabled);
 
-            _monitor.Register(() => state.Snapshot(queueName, marker.ConsumerType, consumerId, 0, settings.PrefetchCount));
+            _monitor.Register(() => state.Snapshot(queueName, marker.ConsumerType, consumerId, 0, Math.Max(1, (int)settings.PrefetchCount)));
         }
 
         public async Task StopAsync(CancellationToken cancellationToken)
@@ -234,6 +234,17 @@ namespace EasyRabbitFlow.Services
             _timeout = settings.Timeout <= TimeSpan.Zero ? Timeout.InfiniteTimeSpan : settings.Timeout;
 
             _prefetch = settings.PrefetchCount;
+
+            // The prefetch count is also the number of handlers that may run at once: with zero the consumer would
+            // subscribe and never process a message, so one is the floor.
+            if (_prefetch == 0)
+            {
+                _prefetch = 1;
+
+                logger.LogWarning(
+                    "[RABBIT-FLOW]: {Consumer} on queue '{Queue}' is configured with PrefetchCount = 0, which would leave it subscribed without processing anything. Using 1 instead; set a value of 1 or more.",
+                    _consumerType.Name, _queueName);
+            }
             
             _autoGenerate = settings.AutoGenerate;
 

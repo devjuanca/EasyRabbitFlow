@@ -1691,6 +1691,50 @@ public class ConsumerTests
         Assert.Equal("explicit-1", Assert.Single(ExplicitInterfaceConsumer.Received).Id);
     }
 
+    [Fact]
+    public async Task ZeroPrefetchCount_RunsWithOneSlot_AndLogsAWarning()
+    {
+        TestConsumer.Reset();
+        EasyRabbitFlow.Tests.Helpers.MemoryLogSink.Reset();
+
+        var queueName = $"test-prefetch-zero-{Guid.NewGuid():N}";
+
+        var sp = _fixture.BuildServiceProviderWithConsumers(settings =>
+        {
+            settings.AddConsumer<TestConsumer>(queueName, cfg =>
+            {
+                cfg.AutoGenerate = true;
+                cfg.PrefetchCount = 0;
+                cfg.ConfigureAutoGenerate(ag =>
+                {
+                    ag.GenerateDeadletterQueue = false;
+                    ag.AutoDeleteQueue = true;
+                });
+            });
+        });
+
+        var hostedService = sp.GetServices<IHostedService>().First();
+        await hostedService.StartAsync(CancellationToken.None);
+        await Task.Delay(500);
+
+        var publisher = sp.GetRequiredService<IRabbitFlowPublisher>();
+        await publisher.PublishAsync(new TestEvent { Id = "prefetch-zero" }, queueName: queueName);
+
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        while (TestConsumer.ReceivedMessages.Count == 0 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(100);
+        }
+
+        var state = Assert.Single(sp.GetRequiredService<IRabbitFlowConsumerMonitor>().GetConsumers());
+
+        await hostedService.StopAsync(CancellationToken.None);
+
+        Assert.Equal("prefetch-zero", Assert.Single(TestConsumer.ReceivedMessages).Id);
+        Assert.Equal(1, state.MaxConcurrentHandlers);
+        Assert.Contains(EasyRabbitFlow.Tests.Helpers.MemoryLogSink.Lines, line => line.Contains("PrefetchCount = 0") && line.Contains(queueName));
+    }
+
     private static async Task<bool> ExchangeExistsAsync(IConnection conn, string exchange)
     {
         // A passive declare of a missing exchange closes its channel with 404, so each check gets its own.
