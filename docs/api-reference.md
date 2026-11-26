@@ -77,7 +77,8 @@ Notable properties: `Timeout` (per-attempt handler timeout, `<= 0` = none), `Pre
 EasyRabbitFlow is designed for high-throughput scenarios:
 
 - **Zero per-message reflection** — consumer handlers are compiled via expression trees at startup, not resolved per message.
-- **Connection & channel reuse** — the publisher keeps a single long-lived connection by default, and single-message publishes rent confirm-channels from a bounded pool ([`MaxPooledChannels`](configuration.md#publisher-options)) instead of opening one per publish.
+- **Connection & channel reuse** — the publisher keeps a single long-lived connection by default, and single-message publishes and `Confirm` batches rent confirm-channels from a bounded pool ([`MaxPooledChannels`](configuration.md#publisher-options)) instead of opening one per publish.
+- **Windowed confirms in batches** — a `Confirm` batch sends up to 128 messages before awaiting their confirmations together, instead of one broker round trip per message (v8.5.0). Measured results are in the [benchmarks](../benchmarks/README.md).
 - **Prefetch control** — tune `PrefetchCount` for optimal throughput vs. memory usage.
 - **Thread-safe channel operations** — consumer channel I/O (ACK/NACK) is serialized via a per-channel semaphore, and each publish holds exclusive use of its rented channel, preventing race conditions when `PrefetchCount > 1`.
 - **Semaphore-based concurrency** — internal semaphores prevent consumer overload.

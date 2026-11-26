@@ -386,6 +386,260 @@ public class PublisherTests
         }
     }
 
+    private static async Task<List<string>> DrainMessageIdsAsync(IChannel ch, string queue, int expected)
+    {
+        var ids = new List<string>();
+
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
+
+        while (ids.Count < expected && DateTime.UtcNow < deadline)
+        {
+            var delivery = await ch.BasicGetAsync(queue, autoAck: true);
+
+            if (delivery == null)
+            {
+                await Task.Delay(50);
+                continue;
+            }
+
+            ids.Add(delivery.BasicProperties.MessageId!);
+        }
+
+        return ids;
+    }
+
+    [Fact]
+    public async Task PublishBatchAsync_Confirm_BatchLargerThanOneConfirmWindow_DeliversEveryMessageInOrder()
+    {
+        var queue = $"test-batch-window-{Guid.NewGuid():N}";
+        await using var sp = (ServiceProvider)_fixture.BuildServiceProvider();
+        var publisher = sp.GetRequiredService<IRabbitFlowPublisher>();
+        using var conn = await _fixture.CreateDirectConnectionAsync();
+        using var ch = await conn.CreateChannelAsync();
+        await ch.QueueDeclareAsync(queue, durable: true, exclusive: false, autoDelete: false);
+
+        try
+        {
+            var messages = Enumerable.Range(0, 250).Select(i => new TestEvent { Id = $"m-{i:D3}" }).ToList();
+            var expectedIds = messages.Select(m => m.Id).ToList();
+
+            var result = await publisher.PublishBatchAsync(messages, queue, EasyRabbitFlow.Settings.ChannelMode.Confirm, messageIdSelector: m => m.Id);
+
+            Assert.True(result.Success, result.Error?.ToString());
+            Assert.Equal(expectedIds, result.MessageIds);
+            Assert.Equal(expectedIds, await DrainMessageIdsAsync(ch, queue, 250));
+        }
+        finally
+        {
+            await ch.QueueDeleteAsync(queue);
+        }
+    }
+
+    [Fact]
+    public async Task PublishBatchAsync_Confirm_NullMessageMidBatch_ReportsEveryEarlierMessage_AndSendsNothingAfterIt()
+    {
+        var queue = $"test-batch-null-{Guid.NewGuid():N}";
+        await using var sp = (ServiceProvider)_fixture.BuildServiceProvider();
+        var publisher = sp.GetRequiredService<IRabbitFlowPublisher>();
+        using var conn = await _fixture.CreateDirectConnectionAsync();
+        using var ch = await conn.CreateChannelAsync();
+        await ch.QueueDeclareAsync(queue, durable: true, exclusive: false, autoDelete: false);
+
+        try
+        {
+            var messages = Enumerable.Range(0, 250).Select(i => i == 150 ? null! : new TestEvent { Id = $"m-{i:D3}" }).ToList();
+            var expectedIds = messages.Take(150).Select(m => m.Id).ToList();
+
+            var result = await publisher.PublishBatchAsync(messages, queue, EasyRabbitFlow.Settings.ChannelMode.Confirm, messageIdSelector: m => m.Id);
+
+            Assert.False(result.Success);
+            Assert.IsType<ArgumentNullException>(result.Error);
+            Assert.Equal(250, result.MessageCount);
+            Assert.Equal(expectedIds, result.MessageIds);
+            Assert.Equal(expectedIds, await DrainMessageIdsAsync(ch, queue, 150));
+            Assert.Equal(0u, await ch.MessageCountAsync(queue));
+        }
+        finally
+        {
+            await ch.QueueDeleteAsync(queue);
+        }
+    }
+
+    [Fact]
+    public async Task PublishBatchAsync_Confirm_SerializationFailureMidBatch_ReportsEveryEarlierMessage_AndSendsNothingAfterIt()
+    {
+        var queue = $"test-batch-poison-{Guid.NewGuid():N}";
+        await using var sp = (ServiceProvider)_fixture.BuildServiceProvider();
+        var publisher = sp.GetRequiredService<IRabbitFlowPublisher>();
+        using var conn = await _fixture.CreateDirectConnectionAsync();
+        using var ch = await conn.CreateChannelAsync();
+        await ch.QueueDeclareAsync(queue, durable: true, exclusive: false, autoDelete: false);
+
+        try
+        {
+            var messages = Enumerable.Range(0, 250).Select(i => new PoisonSerializationEvent { Id = $"m-{i:D3}", ShouldThrow = i == 150 }).ToList();
+            var expectedIds = messages.Take(150).Select(m => m.Id).ToList();
+
+            var result = await publisher.PublishBatchAsync(messages, queue, EasyRabbitFlow.Settings.ChannelMode.Confirm, messageIdSelector: m => m.Id);
+
+            Assert.False(result.Success);
+            Assert.NotNull(result.Error);
+            Assert.Equal(expectedIds, result.MessageIds);
+            Assert.Equal(expectedIds, await DrainMessageIdsAsync(ch, queue, 150));
+            Assert.Equal(0u, await ch.MessageCountAsync(queue));
+        }
+        finally
+        {
+            await ch.QueueDeleteAsync(queue);
+        }
+    }
+
+    [Fact]
+    public async Task PublishBatchAsync_Confirm_QueueThatRejectsOverflow_ReportsFailure_AndOnlyTheAcceptedMessages()
+    {
+        // A full queue with overflow = reject-publish makes the broker refuse (nack) each message it cannot take.
+        var queue = $"test-batch-reject-{Guid.NewGuid():N}";
+        await using var sp = (ServiceProvider)_fixture.BuildServiceProvider();
+        var publisher = sp.GetRequiredService<IRabbitFlowPublisher>();
+        using var conn = await _fixture.CreateDirectConnectionAsync();
+        using var ch = await conn.CreateChannelAsync();
+        await ch.QueueDeclareAsync(queue, durable: true, exclusive: false, autoDelete: false, arguments: new Dictionary<string, object?>
+        {
+            ["x-queue-type"] = "classic",
+            ["x-max-length"] = 5,
+            ["x-overflow"] = "reject-publish"
+        });
+
+        try
+        {
+            var messages = Enumerable.Range(0, 20).Select(i => new TestEvent { Id = $"m-{i:D3}" }).ToList();
+
+            var result = await publisher.PublishBatchAsync(messages, queue, EasyRabbitFlow.Settings.ChannelMode.Confirm, messageIdSelector: m => m.Id);
+
+            Assert.False(result.Success);
+            Assert.NotNull(result.Error);
+
+            var inQueue = await DrainMessageIdsAsync(ch, queue, 5);
+
+            Assert.Equal(5, inQueue.Count);
+            Assert.Equal(inQueue, result.MessageIds);
+        }
+        finally
+        {
+            await ch.QueueDeleteAsync(queue);
+        }
+    }
+
+    [Fact]
+    public async Task PublishBatchAsync_Confirm_ConcurrentBatches_AllSucceed()
+    {
+        var queue = $"test-batch-concurrent-{Guid.NewGuid():N}";
+        await using var sp = (ServiceProvider)_fixture.BuildServiceProvider();
+        var publisher = sp.GetRequiredService<IRabbitFlowPublisher>();
+        using var conn = await _fixture.CreateDirectConnectionAsync();
+        using var ch = await conn.CreateChannelAsync();
+        await ch.QueueDeclareAsync(queue, durable: true, exclusive: false, autoDelete: false);
+
+        try
+        {
+            var results = await Task.WhenAll(Enumerable.Range(0, 8).Select(batch =>
+                publisher.PublishBatchAsync(
+                    Enumerable.Range(0, 150).Select(i => new TestEvent { Id = $"b{batch}-{i:D3}" }).ToList(),
+                    queue,
+                    EasyRabbitFlow.Settings.ChannelMode.Confirm,
+                    messageIdSelector: m => m.Id)));
+
+            Assert.All(results, r => Assert.True(r.Success, r.Error?.ToString()));
+
+            var delivered = await DrainMessageIdsAsync(ch, queue, 1200);
+
+            Assert.Equal(1200, delivered.Distinct().Count());
+
+            // Within each batch the messages keep their order, whatever the interleaving between batches.
+            for (var batch = 0; batch < 8; batch++)
+            {
+                var prefix = $"b{batch}-";
+                var ofBatch = delivered.Where(id => id.StartsWith(prefix, StringComparison.Ordinal)).ToList();
+
+                Assert.Equal(ofBatch.OrderBy(id => id, StringComparer.Ordinal), ofBatch);
+            }
+        }
+        finally
+        {
+            await ch.QueueDeleteAsync(queue);
+        }
+    }
+
+    [Fact]
+    public async Task PublishBatchAsync_Confirm_CancelledToken_ReturnsAFailedResult()
+    {
+        var queue = $"test-batch-cancel-{Guid.NewGuid():N}";
+        await using var sp = (ServiceProvider)_fixture.BuildServiceProvider();
+        var publisher = sp.GetRequiredService<IRabbitFlowPublisher>();
+        using var conn = await _fixture.CreateDirectConnectionAsync();
+        using var ch = await conn.CreateChannelAsync();
+        await ch.QueueDeclareAsync(queue, durable: true, exclusive: false, autoDelete: false);
+
+        try
+        {
+            // The first publish opens the connection, so the cancelled batch below fails while publishing.
+            Assert.True((await publisher.PublishAsync(new TestEvent { Id = "warm-up" }, queue)).Success);
+
+            using var cancelled = new CancellationTokenSource();
+            cancelled.Cancel();
+
+            var messages = Enumerable.Range(0, 250).Select(i => new TestEvent { Id = $"m-{i:D3}" }).ToList();
+
+            var result = await publisher.PublishBatchAsync(messages, queue, EasyRabbitFlow.Settings.ChannelMode.Confirm, cancellationToken: cancelled.Token);
+
+            Assert.False(result.Success);
+            Assert.IsAssignableFrom<OperationCanceledException>(result.Error);
+            Assert.Empty(result.MessageIds);
+        }
+        finally
+        {
+            await ch.QueueDeleteAsync(queue);
+        }
+    }
+
+    [Fact]
+    public async Task PublishBatchAsync_Confirm_ReusesAPooledChannel_AndDiscardsItAfterAFailure()
+    {
+        var queue = $"test-batch-pool-{Guid.NewGuid():N}";
+        await using var sp = (ServiceProvider)_fixture.BuildServiceProvider();
+        var publisherContract = sp.GetRequiredService<IRabbitFlowPublisher>();
+        var publisher = Assert.IsType<RabbitFlowPublisher>(publisherContract);
+        using var conn = await _fixture.CreateDirectConnectionAsync();
+        using var ch = await conn.CreateChannelAsync();
+        await ch.QueueDeclareAsync(queue, durable: true, exclusive: false, autoDelete: false);
+
+        try
+        {
+            var messages = Enumerable.Range(0, 10).Select(i => new TestEvent { Id = $"m-{i}" }).ToList();
+
+            Assert.True((await publisherContract.PublishBatchAsync(messages, queue, EasyRabbitFlow.Settings.ChannelMode.Confirm)).Success);
+            Assert.Equal(1, GetPooledChannelCount(publisher));
+
+            // The same channel serves the next batch and a single publish: the pool does not grow.
+            Assert.True((await publisherContract.PublishBatchAsync(messages, queue, EasyRabbitFlow.Settings.ChannelMode.Confirm)).Success);
+            Assert.True((await publisherContract.PublishAsync(messages[0], queue)).Success);
+            Assert.Equal(1, GetPooledChannelCount(publisher));
+
+            // A batch that fails leaves its channel in an unknown confirm state, so it is not returned.
+            var failing = messages.Select((m, i) => i == 5 ? null! : m).ToList();
+            Assert.False((await publisherContract.PublishBatchAsync(failing, queue, EasyRabbitFlow.Settings.ChannelMode.Confirm)).Success);
+            Assert.Equal(0, GetPooledChannelCount(publisher));
+
+            // A transactional batch never uses the confirm pool.
+            Assert.True((await publisherContract.PublishBatchAsync(messages, queue, EasyRabbitFlow.Settings.ChannelMode.Transactional)).Success);
+            Assert.Equal(0, GetPooledChannelCount(publisher));
+        }
+        finally
+        {
+            await ch.QueueDeleteAsync(queue);
+        }
+    }
+
     private static int GetPooledChannelCount(RabbitFlowPublisher publisher)
     {
         var field = typeof(RabbitFlowPublisher).GetField("pooledChannelCount", BindingFlags.Instance | BindingFlags.NonPublic);

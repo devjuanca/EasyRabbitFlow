@@ -8,6 +8,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -201,24 +202,26 @@ namespace EasyRabbitFlow.Services
             this.maxPooledChannels = Math.Max(1, this.publisherOptions.MaxPooledChannels);
         }
 
-        public async Task<PublishResult> PublishAsync<TEvent>(TEvent @event, string exchangeName, string routingKey = "", string? messageId = null, string? correlationId = null, PublishOptions? options = null, CancellationToken cancellationToken = default) where TEvent : class
+        // The public overloads hand the inner task straight back: an awaiting wrapper would add a second async
+        // state machine to every publish for nothing.
+        public Task<PublishResult> PublishAsync<TEvent>(TEvent @event, string exchangeName, string routingKey = "", string? messageId = null, string? correlationId = null, PublishOptions? options = null, CancellationToken cancellationToken = default) where TEvent : class
         {
-            return await PublishMessageAsync(@event, exchangeName, routingKey, messageId, correlationId, options, isQueue: false, cancellationToken);
+            return PublishMessageAsync(@event, exchangeName, routingKey, messageId, correlationId, options, isQueue: false, cancellationToken);
         }
 
-        public async Task<PublishResult> PublishAsync<TEvent>(TEvent @event, string queueName, string? messageId = null, string? correlationId = null, PublishOptions? options = null, CancellationToken cancellationToken = default) where TEvent : class
+        public Task<PublishResult> PublishAsync<TEvent>(TEvent @event, string queueName, string? messageId = null, string? correlationId = null, PublishOptions? options = null, CancellationToken cancellationToken = default) where TEvent : class
         {
-            return await PublishMessageAsync(@event, queueName, "", messageId, correlationId, options, isQueue: true, cancellationToken);
+            return PublishMessageAsync(@event, queueName, "", messageId, correlationId, options, isQueue: true, cancellationToken);
         }
 
-        public async Task<BatchPublishResult> PublishBatchAsync<TEvent>(IReadOnlyList<TEvent> messages, string exchangeName, string routingKey, ChannelMode channelMode = ChannelMode.Transactional, Func<TEvent, string>? messageIdSelector = null, string? correlationId = null, PublishOptions? options = null, CancellationToken cancellationToken = default) where TEvent : class
+        public Task<BatchPublishResult> PublishBatchAsync<TEvent>(IReadOnlyList<TEvent> messages, string exchangeName, string routingKey, ChannelMode channelMode = ChannelMode.Transactional, Func<TEvent, string>? messageIdSelector = null, string? correlationId = null, PublishOptions? options = null, CancellationToken cancellationToken = default) where TEvent : class
         {
-            return await PublishBatchInternalAsync(messages, exchangeName, routingKey, channelMode, messageIdSelector, correlationId, options, isQueue: false, cancellationToken);
+            return PublishBatchInternalAsync(messages, exchangeName, routingKey, channelMode, messageIdSelector, correlationId, options, isQueue: false, cancellationToken);
         }
 
-        public async Task<BatchPublishResult> PublishBatchAsync<TEvent>(IReadOnlyList<TEvent> messages, string queueName, ChannelMode channelMode = ChannelMode.Transactional, Func<TEvent, string>? messageIdSelector = null, string? correlationId = null, PublishOptions? options = null, CancellationToken cancellationToken = default) where TEvent : class
+        public Task<BatchPublishResult> PublishBatchAsync<TEvent>(IReadOnlyList<TEvent> messages, string queueName, ChannelMode channelMode = ChannelMode.Transactional, Func<TEvent, string>? messageIdSelector = null, string? correlationId = null, PublishOptions? options = null, CancellationToken cancellationToken = default) where TEvent : class
         {
-            return await PublishBatchInternalAsync(messages, queueName, "", channelMode, messageIdSelector, correlationId, options, isQueue: true, cancellationToken);
+            return PublishBatchInternalAsync(messages, queueName, "", channelMode, messageIdSelector, correlationId, options, isQueue: true, cancellationToken);
         }
 
         public async ValueTask DisposeAsync()
@@ -269,8 +272,12 @@ namespace EasyRabbitFlow.Services
 
                 channelReusable = true;
 
-                logger.LogDebug("[RABBIT-FLOW]: Message of type {MessageType} published to {Destination}. MessageId={MessageId}",
-                    typeof(TEvent).FullName, destination, resolvedMessageId);
+                // Checked first: the call below builds its argument array even when Debug is off.
+                if (logger.IsEnabled(LogLevel.Debug))
+                {
+                    logger.LogDebug("[RABBIT-FLOW]: Message of type {MessageType} published to {Destination}. MessageId={MessageId}",
+                        typeof(TEvent).FullName, destination, resolvedMessageId);
+                }
 
                 RabbitFlowDiagnostics.PublishedMessages.Add(1, new KeyValuePair<string, object?>("destination", destination));
 
@@ -391,22 +398,25 @@ namespace EasyRabbitFlow.Services
 
             var serializerOptions = options?.JsonOptions ?? jsonOptions;
 
-            var channelOptions = channelMode == ChannelMode.Transactional ? PlainChannelOptions : ConfirmChannelOptions;
-
             IChannel? channel = null;
+            var channelReusable = false;
             var commitStarted = false;
             RabbitFlowUnroutableMessageException? returnedMessage = null;
 
             // Connection and channel acquisition live INSIDE the try: every failure surfaces as
             // BatchPublishResult.Failed, never as a thrown exception. Transactional channels carry
-            // tx state, so they are never pooled — one fresh channel per batch, async-disposed.
+            // tx state, so they are never pooled — one fresh channel per batch, async-disposed. A confirm
+            // batch uses the same pooled confirm-channels as single publishes, so it does not pay for
+            // opening and closing a channel of its own.
             try
             {
                 ThrowIfDisposed();
 
                 var connection = await ResolveConnection(publisherOptions.PublisherId, cancellationToken);
 
-                channel = await connection.CreateChannelAsync(channelOptions, cancellationToken);
+                channel = channelMode == ChannelMode.Transactional
+                    ? await connection.CreateChannelAsync(PlainChannelOptions, cancellationToken)
+                    : await RentConfirmChannelAsync(connection, cancellationToken);
 
                 if (channelMode == ChannelMode.Transactional)
                 {
@@ -425,33 +435,22 @@ namespace EasyRabbitFlow.Services
                     await channel.TxSelectAsync(cancellationToken);
                 }
 
-                for (var i = 0; i < messages.Count; i++)
+                if (channelMode == ChannelMode.Confirm && options?.Mandatory != true)
                 {
-                    var msg = messages[i];
-
-                    if (msg is null)
+                    await PublishConfirmWindowsAsync(channel, messages, destination, routingKey, serializerOptions, isQueue, messageIdSelector, correlationId, options, messageIds, cancellationToken);
+                }
+                else
+                {
+                    // One message at a time. A transaction has no confirmation to wait for, and a mandatory
+                    // confirm batch stops at the first message the broker cannot route, sending nothing after it.
+                    for (var i = 0; i < messages.Count; i++)
                     {
-                        throw new ArgumentNullException($"messages[{i}]", "Message at index " + i + " is null.");
-                    }
+                        var messageId = ResolveBatchMessageId(messages, i, messageIdSelector);
 
-                    string messageId;
-                    if (messageIdSelector != null)
-                    {
-                        var selected = messageIdSelector(msg);
-                        if (string.IsNullOrEmpty(selected))
-                        {
-                            throw new ArgumentException($"messageIdSelector returned a null or empty MessageId for messages[{i}].", nameof(messageIdSelector));
-                        }
-                        messageId = selected;
-                    }
-                    else
-                    {
-                        messageId = Guid.NewGuid().ToString("N");
-                    }
+                        await PublishToChannelAsync(channel, messages[i], destination, routingKey, serializerOptions, isQueue, messageId, correlationId, options, cancellationToken);
 
-                    await PublishToChannelAsync(channel, msg, destination, routingKey, serializerOptions, isQueue, messageId, correlationId, options, cancellationToken);
-
-                    messageIds.Add(messageId);
+                        messageIds.Add(messageId);
+                    }
                 }
 
                 if (channelMode == ChannelMode.Transactional)
@@ -462,8 +461,13 @@ namespace EasyRabbitFlow.Services
                     if (returnError != null) throw returnError;
                 }
 
-                logger.LogDebug("[RABBIT-FLOW]: Batch of {Count} messages published to {Destination}. Mode={Mode}",
-                    messages.Count, destination, channelMode);
+                channelReusable = true;
+
+                if (logger.IsEnabled(LogLevel.Debug))
+                {
+                    logger.LogDebug("[RABBIT-FLOW]: Batch of {Count} messages published to {Destination}. Mode={Mode}",
+                        messages.Count, destination, channelMode);
+                }
 
                 RabbitFlowDiagnostics.PublishedMessages.Add(messages.Count, new KeyValuePair<string, object?>("destination", destination));
 
@@ -496,7 +500,15 @@ namespace EasyRabbitFlow.Services
             {
                 if (channel != null)
                 {
-                    try { await channel.DisposeAsync(); } catch { }
+                    // As with single publishes, only a confirm channel whose batch succeeded goes back to the pool.
+                    if (channelMode == ChannelMode.Confirm && channelReusable)
+                    {
+                        await ReturnConfirmChannelAsync(channel);
+                    }
+                    else
+                    {
+                        await SafeDisposeChannelAsync(channel);
+                    }
                 }
 
                 if (publisherOptions.DisposePublisherConnection && globalConnection != null)
@@ -504,6 +516,103 @@ namespace EasyRabbitFlow.Services
                     await DisposeGlobalConnection(cancellationToken);
                 }
             }
+        }
+
+        // Messages a confirm batch sends before it waits for their confirmations. It bounds how many publishes are
+        // outstanding at once, whatever the size of the batch.
+        internal const int ConfirmWindowSize = 128;
+
+        // Confirm batch without mandatory routing: the messages of a window are written to the channel one after
+        // another, in order, and their confirmations are awaited together instead of one broker round trip per
+        // message. A message that cannot be sent at all (null, invalid MessageId, serialization failure) ends the
+        // batch at that message, exactly as when publishing one by one. A message the broker refuses (nack) is only
+        // known once its window is awaited, so the rest of that window has been sent by then: every message of the
+        // window is settled and the confirmed ones are reported before the batch fails.
+        private async Task PublishConfirmWindowsAsync<TEvent>(IChannel channel, IReadOnlyList<TEvent> messages, string destination, string routingKey, JsonSerializerOptions serializerOptions, bool isQueue, Func<TEvent, string>? messageIdSelector, string? correlationId, PublishOptions? options, List<string> messageIds, CancellationToken cancellationToken) where TEvent : class
+        {
+            var window = new List<(string MessageId, ValueTask Publish)>(Math.Min(messages.Count, ConfirmWindowSize));
+
+            for (var i = 0; i < messages.Count; i++)
+            {
+                Exception? rejectedBeforeSending = null;
+
+                var stop = false;
+
+                try
+                {
+                    var messageId = ResolveBatchMessageId(messages, i, messageIdSelector);
+
+                    var publish = PublishToChannelAsync(channel, messages[i], destination, routingKey, serializerOptions, isQueue, messageId, correlationId, options, cancellationToken);
+
+                    window.Add((messageId, publish));
+
+                    stop = publish.IsFaulted || publish.IsCanceled;
+                }
+                catch (Exception ex)
+                {
+                    rejectedBeforeSending = ex;
+                }
+
+                if (stop || rejectedBeforeSending != null || window.Count == ConfirmWindowSize || i == messages.Count - 1)
+                {
+                    // Messages already sent come before the one that was rejected, so their failure is the first.
+                    var failure = await SettleConfirmWindowAsync(window, messageIds).ConfigureAwait(false) ?? rejectedBeforeSending;
+
+                    if (failure != null)
+                    {
+                        ExceptionDispatchInfo.Capture(failure).Throw();
+                    }
+                }
+            }
+        }
+
+        // Awaits every publish of the window, also after one fails, so no confirmation is left unobserved and the
+        // result lists every message the broker did confirm. Returns the first failure, if any.
+        private static async Task<Exception?> SettleConfirmWindowAsync(List<(string MessageId, ValueTask Publish)> window, List<string> messageIds)
+        {
+            Exception? firstFailure = null;
+
+            foreach (var (messageId, publish) in window)
+            {
+                try
+                {
+                    await publish.ConfigureAwait(false);
+
+                    messageIds.Add(messageId);
+                }
+                catch (Exception ex)
+                {
+                    firstFailure ??= ex;
+                }
+            }
+
+            window.Clear();
+
+            return firstFailure;
+        }
+
+        private static string ResolveBatchMessageId<TEvent>(IReadOnlyList<TEvent> messages, int index, Func<TEvent, string>? messageIdSelector) where TEvent : class
+        {
+            var message = messages[index];
+
+            if (message is null)
+            {
+                throw new ArgumentNullException($"messages[{index}]", "Message at index " + index + " is null.");
+            }
+
+            if (messageIdSelector == null)
+            {
+                return Guid.NewGuid().ToString("N");
+            }
+
+            var selected = messageIdSelector(message);
+
+            if (string.IsNullOrEmpty(selected))
+            {
+                throw new ArgumentException($"messageIdSelector returned a null or empty MessageId for messages[{index}].", nameof(messageIdSelector));
+            }
+
+            return selected;
         }
 
 
