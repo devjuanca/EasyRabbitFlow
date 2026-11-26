@@ -85,6 +85,11 @@ public class OrderService
 }
 ```
 
+> **Name the arguments when you pass two strings.** `PublishAsync(message, "a", "b")` does not compile: it matches
+> both the exchange overload (`exchangeName`, `routingKey`) and the queue overload (`queueName`, `messageId`), and the
+> compiler reports the call as ambiguous. Write `PublishAsync(message, exchangeName: "a", routingKey: "b")` or
+> `PublishAsync(message, queueName: "a", messageId: "b")`.
+
 **Method signatures:**
 
 ```csharp

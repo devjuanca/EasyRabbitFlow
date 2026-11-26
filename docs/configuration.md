@@ -13,6 +13,12 @@ builder.Services.AddRabbitFlow(cfg =>
 });
 ```
 
+Configuration mistakes are reported with a `RabbitFlowException` that names the problem (v8.5.0):
+
+- **`ConfigureHost`, `ConfigureJsonSerializerOptions` and `ConfigurePublisher` are called once each.** A second call — in the same `AddRabbitFlow` or in another one on the same service collection — is rejected at registration. Before v8.5.0 a second `ConfigureHost` or `ConfigurePublisher` silently replaced the first one's values, and a second `ConfigureJsonSerializerOptions` was silently ignored. Set every value in a single call.
+- **A missing `ConfigureHost` says so.** Without it (and without a `ConnectionFactory` registered by the application), the first use of the publisher, the consumers, the state service or a temporary run fails with "No RabbitMQ host is configured" instead of an unresolved-dependency error.
+- Consumer registrations are validated too: see [Registration rules](consumers.md#registration-rules).
+
 ### Host Settings
 
 ```csharp

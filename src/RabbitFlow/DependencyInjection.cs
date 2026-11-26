@@ -1,7 +1,9 @@
-﻿using EasyRabbitFlow.Services;
+﻿using EasyRabbitFlow.Exceptions;
+using EasyRabbitFlow.Services;
 using EasyRabbitFlow.Settings;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using RabbitMQ.Client;
 using System;
 
 namespace EasyRabbitFlow
@@ -34,6 +36,12 @@ namespace EasyRabbitFlow
             var settings = new RabbitFlowConfigurator(services);
 
             configurator.Invoke(settings);
+
+            // Stands in until ConfigureHost (or the application itself) registers the real one, so a missing host
+            // configuration says what to do instead of failing as an unresolved dependency.
+            services.TryAddSingleton<ConnectionFactory>(_ => throw new RabbitFlowException(
+                "[RABBIT-FLOW]: No RabbitMQ host is configured. Call ConfigureHost(...) inside AddRabbitFlow(cfg => ...), " +
+                "or register your own ConnectionFactory."));
 
             services.AddSingleton<IRabbitFlowPublisher, RabbitFlowPublisher>();
 

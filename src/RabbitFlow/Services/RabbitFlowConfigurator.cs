@@ -45,6 +45,13 @@ namespace EasyRabbitFlow.Services
         /// <param name="settings">A delegate to configure the <see cref="HostSettings"/>.</param>
         public void ConfigureHost(Action<HostSettings> settings)
         {
+            if (settings is null)
+            {
+                throw new ArgumentNullException(nameof(settings));
+            }
+
+            EnsureConfiguredOnce(typeof(HostSettings), null, nameof(ConfigureHost));
+
             var hostSettings = new HostSettings();
 
             settings.Invoke(hostSettings);
@@ -83,11 +90,18 @@ namespace EasyRabbitFlow.Services
         /// <param name="settings">A delegate to configure the <see cref="JsonSerializerOptions"/>.</param>
         public void ConfigureJsonSerializerOptions(Action<JsonSerializerOptions> settings)
         {
+            if (settings is null)
+            {
+                throw new ArgumentNullException(nameof(settings));
+            }
+
+            EnsureConfiguredOnce(typeof(JsonSerializerOptions), JsonSerializerKey, nameof(ConfigureJsonSerializerOptions));
+
             var jsonOptions = new JsonSerializerOptions();
 
             settings.Invoke(jsonOptions);
 
-            _services.TryAddKeyedSingleton("RabbitFlowJsonSerializer", jsonOptions);
+            _services.AddKeyedSingleton(JsonSerializerKey, jsonOptions);
         }
 
         /// <summary>
@@ -96,6 +110,8 @@ namespace EasyRabbitFlow.Services
         /// </summary>
         public void ConfigurePublisher(Action<PublisherConnectionOptions>? settings = null)
         {
+            EnsureConfiguredOnce(typeof(PublisherConnectionOptions), null, nameof(ConfigurePublisher));
+
             var publisherOptions = new PublisherConnectionOptions();
 
             settings?.Invoke(publisherOptions);
@@ -213,6 +229,23 @@ namespace EasyRabbitFlow.Services
             var markerInstance = Activator.CreateInstance(markerType, consumerSettings, factory)!;
 			
             _services.AddSingleton(typeof(IConsumerSettingsMarker), markerInstance);
+        }
+
+        private const string JsonSerializerKey = "RabbitFlowJsonSerializer";
+
+        // Each of these settings exists once per application. A second call used to replace the first one's values
+        // (host, publisher) or be ignored (JSON options) without a word, so it is rejected instead.
+        private void EnsureConfiguredOnce(Type serviceType, object? serviceKey, string methodName)
+        {
+            foreach (var descriptor in _services)
+            {
+                if (descriptor.ServiceType == serviceType && Equals(descriptor.ServiceKey, serviceKey))
+                {
+                    throw new RabbitFlowException(
+                        $"[RABBIT-FLOW]: {methodName} was already called. Call it once and set every value in that call: " +
+                        "a second call would not be merged with the first one.");
+                }
+            }
         }
 
         // Returns the single IRabbitFlowConsumer<TEvent> a consumer class implements. A class is bound to one queue
