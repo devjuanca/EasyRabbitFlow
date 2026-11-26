@@ -70,7 +70,7 @@ namespace EasyRabbitFlow.Settings
         internal static PublishResult Failed(string destination, string routingKey, string messageId, Exception error)
             => new PublishResult(PublishOutcome.Unknown, destination, routingKey, messageId, error);
 
-        internal static PublishResult Failed(string destination, string routingKey, string messageId, Exception error, PublishOutcome outcome)
+        internal static PublishResult FailedWithOutcome(string destination, string routingKey, string messageId, Exception error, PublishOutcome outcome)
             => new PublishResult(outcome, destination, routingKey, messageId, error);
     }
 
@@ -164,7 +164,7 @@ namespace EasyRabbitFlow.Settings
         internal static BatchPublishResult Failed(string destination, string routingKey, ChannelMode channelMode, int messageCount, IReadOnlyList<string> messageIds, Exception error)
             => new BatchPublishResult(PublishOutcome.Unknown, destination, routingKey, channelMode, messageCount, messageIds, Array.Empty<string>(), error);
 
-        internal static BatchPublishResult Failed(string destination, string routingKey, ChannelMode channelMode, int messageCount, IReadOnlyList<string> messageIds, IReadOnlyList<string> confirmedMessageIds, Exception error, PublishOutcome outcome)
+        internal static BatchPublishResult FailedWithOutcome(string destination, string routingKey, ChannelMode channelMode, int messageCount, IReadOnlyList<string> messageIds, IReadOnlyList<string> confirmedMessageIds, Exception error, PublishOutcome outcome)
             => new BatchPublishResult(outcome, destination, routingKey, channelMode, messageCount, messageIds, confirmedMessageIds, error);
     }
 }

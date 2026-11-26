@@ -298,7 +298,7 @@ namespace EasyRabbitFlow.Services
 
                 logger.LogError(ex, "[RABBIT-FLOW]: Error publishing message to {Destination}", destination);
 
-                return PublishResult.Failed(destination, routingKey, resolvedMessageId, ex, ClassifyFailure(ex, handedToBroker));
+                return PublishResult.FailedWithOutcome(destination, routingKey, resolvedMessageId, ex, ClassifyFailure(ex, handedToBroker));
             }
             finally
             {
@@ -512,7 +512,7 @@ namespace EasyRabbitFlow.Services
 
                 logger.LogError(ex, "[RABBIT-FLOW]: Error publishing batch to {Destination}. Mode={Mode}", destination, channelMode);
 
-                return BatchPublishResult.Failed(destination, routingKey, channelMode, messages.Count, progress.Submitted, progress.Confirmed, ex,
+                return BatchPublishResult.FailedWithOutcome(destination, routingKey, channelMode, messages.Count, progress.Submitted, progress.Confirmed, ex,
                     ClassifyBatchFailure(ex, progress.FailedBeforeSend, channelMode, commitStarted));
             }
             finally

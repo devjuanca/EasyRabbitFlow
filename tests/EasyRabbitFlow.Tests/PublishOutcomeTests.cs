@@ -71,4 +71,31 @@ public class PublishOutcomeTests
         Assert.Equal(PublishOutcome.Unknown, RabbitFlowPublisher.ClassifyBatchFailure(Cancelled, failedBeforeSend: false, ChannelMode.Confirm, commitStarted: false));
         Assert.Equal(PublishOutcome.Returned, RabbitFlowPublisher.ClassifyBatchFailure(Unroutable, failedBeforeSend: false, ChannelMode.Confirm, commitStarted: false));
     }
+
+    [Theory]
+    [InlineData(typeof(PublishResult))]
+    [InlineData(typeof(BatchPublishResult))]
+    public void ResultFactories_AreFoundByName(Type resultType)
+    {
+        // Applications fake publish results in their tests by calling these factories by name, because the result
+        // types have no public constructor. A second method with the same name would make that lookup ambiguous.
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+
+        Assert.NotNull(resultType.GetMethod("Successful", flags));
+        Assert.NotNull(resultType.GetMethod("Failed", flags));
+    }
+
+    [Fact]
+    public void FailedFactoryWithoutAnOutcome_ReportsUnknown()
+    {
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+
+        var failed = (PublishResult)typeof(PublishResult).GetMethod("Failed", flags)!.Invoke(null, new object[] { "orders", "", "id-1", ConnectionLost })!;
+        var succeeded = (PublishResult)typeof(PublishResult).GetMethod("Successful", flags)!.Invoke(null, new object[] { "orders", "", "id-1" })!;
+
+        Assert.False(failed.Success);
+        Assert.Equal(PublishOutcome.Unknown, failed.Outcome);
+        Assert.True(succeeded.Success);
+        Assert.Equal(PublishOutcome.Confirmed, succeeded.Outcome);
+    }
 }
