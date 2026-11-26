@@ -21,6 +21,7 @@
 
 > v9.0.0 changes some behaviors. See [Breaking Changes (v9.0.0)](#breaking-changes-v900) before upgrading.
 
+- **Publish methods that name the destination** — `PublishToQueueAsync`, `PublishToExchangeAsync`, `PublishBatchToQueueAsync` and `PublishBatchToExchangeAsync` say where the message goes, so a call with two strings is never ambiguous between "exchange and routing key" and "queue and message id". They are extension methods over `IRabbitFlowPublisher`; `PublishAsync` and `PublishBatchAsync` are unchanged. See [Publishing](docs/publishing.md).
 - **Explicit publish outcome** — `PublishResult.Outcome` and `BatchPublishResult.Outcome` say what is known about a publication: `Confirmed`, `Returned`, `Rejected`, `NotSent` or `Unknown`. A caller that retries (an application, an outbox) can tell a failure that delivered nothing from one whose fate is unknown and may duplicate. Batches also report `ConfirmedMessageIds`. See [Publish outcome](docs/publishing.md#publish-outcome).
 
 - **Breaking: an exchange is generated only when asked for** — with `AutoGenerate = true` a consumer no longer gets a `{queue}-exchange` of its own by default; the queue is reached by name through the broker's default exchange. Setting `ExchangeName`, `RoutingKey` or `GenerateExchange = true` declares the exchange as before. See [When an exchange is generated](docs/consumers.md#when-an-exchange-is-generated).

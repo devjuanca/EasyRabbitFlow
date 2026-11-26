@@ -30,6 +30,13 @@ IHealthChecksBuilder AddRabbitFlow(this IHealthChecksBuilder builder,
     Action<RabbitFlowHealthCheckOptions>? configure = null,
     HealthStatus? failureStatus = null,
     IEnumerable<string>? tags = null);
+
+// Publish methods that name the destination (v9.0.0); same parameters and results as
+// PublishAsync / PublishBatchAsync (see Publishing)
+Task<PublishResult> PublishToQueueAsync<TEvent>(this IRabbitFlowPublisher publisher, TEvent message, string queueName, ...);
+Task<PublishResult> PublishToExchangeAsync<TEvent>(this IRabbitFlowPublisher publisher, TEvent message, string exchangeName, string routingKey, ...);
+Task<BatchPublishResult> PublishBatchToQueueAsync<TEvent>(this IRabbitFlowPublisher publisher, IReadOnlyList<TEvent> messages, string queueName, ...);
+Task<BatchPublishResult> PublishBatchToExchangeAsync<TEvent>(this IRabbitFlowPublisher publisher, IReadOnlyList<TEvent> messages, string exchangeName, string routingKey, ...);
 ```
 
 ### Observability Constants

@@ -85,10 +85,23 @@ public class OrderService
 }
 ```
 
-> **Name the arguments when you pass two strings.** `PublishAsync(message, "a", "b")` does not compile: it matches
-> both the exchange overload (`exchangeName`, `routingKey`) and the queue overload (`queueName`, `messageId`), and the
-> compiler reports the call as ambiguous. Write `PublishAsync(message, exchangeName: "a", routingKey: "b")` or
-> `PublishAsync(message, queueName: "a", messageId: "b")`.
+**Say where the message goes (v9.0.0).** Four methods name the destination, and are the clearest way to publish:
+
+```csharp
+await publisher.PublishToQueueAsync(order, "orders-queue");                     // straight to a queue, by name
+await publisher.PublishToExchangeAsync(order, "orders", "eu");                  // to an exchange, with a routing key
+await publisher.PublishBatchToQueueAsync(orders, "orders-queue", ChannelMode.Confirm);
+await publisher.PublishBatchToExchangeAsync(orders, "orders", "eu");
+```
+
+They are extension methods over `IRabbitFlowPublisher` that call the matching `PublishAsync` / `PublishBatchAsync`
+overload, with the same parameters and the same result — so existing code, fakes and mocks of the interface keep
+working unchanged.
+
+> **Why they exist.** `PublishAsync(message, "a", "b")` does not compile: it matches both the exchange overload
+> (`exchangeName`, `routingKey`) and the queue overload (`queueName`, `messageId`), and the compiler reports the call as
+> ambiguous. With `PublishAsync` you have to name the arguments — `PublishAsync(message, exchangeName: "a", routingKey: "b")`
+> or `PublishAsync(message, queueName: "a", messageId: "b")`; with the methods above the method name already says it.
 
 **Method signatures:**
 
