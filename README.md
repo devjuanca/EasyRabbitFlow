@@ -19,6 +19,9 @@
 
 ## What's New in v8.5
 
+> v8.5.0 changes some behaviors. See [Breaking Changes (v8.5.0)](#breaking-changes-v850) before upgrading.
+
+- **Breaking: an exchange is generated only when asked for** — with `AutoGenerate = true` a consumer no longer gets a `{queue}-exchange` of its own by default; the queue is reached by name through the broker's default exchange. Setting `ExchangeName`, `RoutingKey` or `GenerateExchange = true` declares the exchange as before. See [When an exchange is generated](docs/consumers.md#when-an-exchange-is-generated).
 - **`DisposePublisherConnection` is deprecated** — closing the connection after every publish is not safe when publishes overlap (a publish that finishes closes the connection the others are using) and gives up connection and channel reuse. It still works and is marked `[Obsolete]`; leave it at `false`. Fixed along the way: with that option a publish whose token was cancelled threw instead of returning a failed result, and `IRabbitFlowState.GetConsumersCountAsync` / `HasConsumersAsync` now honour their cancellation token while connecting.
 - **Configuration mistakes are reported** — `ConfigureHost`, `ConfigureJsonSerializerOptions` and `ConfigurePublisher` are rejected when called a second time (a second call used to replace the first one's values, or be ignored, without a word), and using the library without `ConfigureHost` now fails with "No RabbitMQ host is configured" instead of an unresolved-dependency error. See [Configuration](docs/configuration.md).
 - **Temporary runs: a processed-messages counter and less allocation** — `easyrabbitflow.temporary.messages.processed` (tags `destination`, `outcome`) counts every message of a temporary run that reaches a final state, and messages are serialized straight to UTF-8 bytes, which lowers allocation per message by 19–38 % in the [benchmarks](benchmarks/README.md). Also fixed: a run with `MaxInFlightMessages` that was cancelled could ask its source for one more element after the cancellation.
@@ -271,6 +274,48 @@ app.MapPost("/orders", async (OrderCreatedEvent order, IRabbitFlowPublisher publ
 ```
 
 That's it — **four steps** from zero to a working publish/consume pipeline.
+
+---
+
+<a id="breaking-changes-v850"></a>
+
+## ⚠️ Breaking Changes (v8.5.0)
+
+No public type or method signature changes in v8.5.0: code that compiled against v8.4 still compiles. These are changes in **behavior**.
+
+**An exchange is generated only when the consumer asks for one**
+
+With `AutoGenerate = true`, earlier versions declared `{queue}-exchange` and bound the queue to it with `{queue}-routing-key` for every consumer, unless `GenerateExchange` was set to `false`. From v8.5.0 an exchange is declared only when the registration sets `ExchangeName`, `RoutingKey` or `GenerateExchange = true`. A consumer that sets none of them gets its queue and its dead-letter topology, and is reached by publishing to the queue by name.
+
+Exchanges already declared on a broker are never removed, so nothing changes on an existing broker. The difference shows on a **new** broker, vhost or queue: the default-named exchange is no longer there, and a publish to it returns a failed `PublishResult`.
+
+**Migration:** if anything publishes to a `{queue}-exchange` you never named, add `ag.GenerateExchange = true` to that consumer's `ConfigureAutoGenerate(...)`. Consumers that set `ExchangeName` or `RoutingKey`, and publishers that publish to a queue by name, need no change. See [When an exchange is generated](docs/consumers.md#when-an-exchange-is-generated).
+
+**`ConfigureHost`, `ConfigureJsonSerializerOptions` and `ConfigurePublisher` can be called only once**
+
+A second call throws a `RabbitFlowException` at registration. Before, a second `ConfigureHost` or `ConfigurePublisher` replaced the first one's values and a second `ConfigureJsonSerializerOptions` was ignored, both silently.
+
+**Migration:** set every value in a single call.
+
+**`AddConsumer` rejects registrations that could not work**
+
+It throws a `RabbitFlowException` for `PrefetchCount = 0` (the consumer subscribed and never processed a message), for a consumer class that implements `IRabbitFlowConsumer<TEvent>` for several event types (the first one was picked silently) and for a value-type event.
+
+**Migration:** use `PrefetchCount` of 1 or more — or `Enable = false` if the intent was a consumer that does not consume — and one consumer class per event type.
+
+**Retry, auto-generate and reprocessor settings belong to each registration**
+
+A consumer class registered for several queues used to share the last registration's `ConfigureRetryPolicy`, `ConfigureAutoGenerate` and `ConfigureDeadLetterReprocess` values across all its queues. Each registration now keeps its own, and a registration that configures none gets the defaults. The library also no longer reads a `RetryPolicy<TConsumer>`, `AutoGenerateSettings<TConsumer>` or `DeadLetterReprocessSettings<TConsumer>` that the application registered in the container by hand.
+
+**Migration:** repeat the `Configure...` call in every registration that needs it.
+
+**A `Confirm` batch can send messages after one the broker refuses**
+
+`PublishBatchAsync` in `Confirm` mode without `Mandatory` now awaits confirmations in windows of up to 128 messages. A message the broker refuses (a nack) is known when its window is awaited, so the rest of that window has already been sent; before, nothing was sent after the first refused message. `MessageIds` lists exactly the messages the broker confirmed. A message that cannot be sent at all (`null`, empty `MessageId`, serialization error) still ends the batch at that message, and batches with `Mandatory = true` still publish one message at a time.
+
+**`DisposePublisherConnection` is obsolete**
+
+It still works, but it is marked `[Obsolete]`: a build that treats warnings as errors fails on it. Remove the assignment; the default (`false`) is the supported mode.
 
 ---
 

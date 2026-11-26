@@ -149,9 +149,38 @@ cfg.AddConsumer<OrderConsumer>("orders-deadletter-archive", c =>
 
 ### Auto-Generate Topology
 
-When `AutoGenerate = true`, EasyRabbitFlow creates queues, exchanges, and dead-letter queues automatically.
+When `AutoGenerate = true`, EasyRabbitFlow creates the consumer's queue and its dead-letter queue automatically, and an
+exchange when the registration asks for one.
 (For exchanges owned by a publisher-only service — no consumer registered — use
 [`DeclareExchange`](configuration.md#application-owned-exchanges) instead.)
+
+#### When an exchange is generated
+
+A queue does not need an exchange of its own: a message published to the queue by name
+(`PublishAsync(message, queueName: "orders-queue")`) travels through the broker's default exchange. So the simplest
+registration declares only the queue and its dead-letter topology:
+
+```csharp
+cfg.AddConsumer<OrderConsumer>("orders-queue", c => c.AutoGenerate = true);
+// declares: orders-queue, orders-queue-deadletter, orders-queue-deadletter-exchange
+```
+
+An exchange is declared, and the queue bound to it, when the registration asks for it:
+
+| You set | Exchange | Binding key |
+|---------|----------|-------------|
+| nothing | none | — |
+| `ExchangeName` | that name | `{queue}-routing-key` unless `RoutingKey` is set |
+| `RoutingKey` | `{queue}-exchange` unless `ExchangeName` is set | that key |
+| `GenerateExchange = true` | `{queue}-exchange` unless `ExchangeName` is set | `{queue}-routing-key` unless `RoutingKey` is set |
+| `GenerateExchange = false` | none, even with a name set | — |
+
+> **Changed in v8.5.0 (breaking).** Earlier versions declared `{queue}-exchange` and bound it with
+> `{queue}-routing-key` for **every** auto-generated consumer unless `GenerateExchange` was set to `false`. If something
+> publishes to that default-named exchange, set `GenerateExchange = true` on the consumer to keep declaring it.
+> Exchanges that already exist on a broker are not removed, so the difference shows on a new broker, vhost or queue: a
+> publish to an exchange that was never declared returns a failed result. See
+> [Breaking Changes (v8.5.0)](../README.md#breaking-changes-v850).
 
 ```csharp
 cfg.AddConsumer<OrderConsumer>("orders-queue", c =>
@@ -159,10 +188,9 @@ cfg.AddConsumer<OrderConsumer>("orders-queue", c =>
     c.AutoGenerate = true;
     c.ConfigureAutoGenerate(ag =>
     {
-        ag.ExchangeName = "orders-exchange";      // Custom exchange name
+        ag.ExchangeName = "orders-exchange";      // Exchange to declare and bind (asks for the exchange)
         ag.ExchangeType = ExchangeType.Fanout;    // Direct | Fanout | Topic | Headers
         ag.RoutingKey = "orders-routing-key";      // Routing key for binding
-        ag.GenerateExchange = true;                // Create the exchange
         ag.GenerateDeadletterQueue = true;         // Create a dead-letter queue
         ag.DurableQueue = true;                    // Queue survives broker restart
         ag.DurableExchange = true;                 // Exchange survives broker restart
@@ -172,7 +200,7 @@ cfg.AddConsumer<OrderConsumer>("orders-queue", c =>
 });
 ```
 
-**Generated topology when `AutoGenerate = true`:**
+**Generated topology for the registration above** (without `ExchangeName` / `RoutingKey` the top box, the exchange, is not declared):
 
 ```text
                         ┌──────────────────────┐
@@ -197,11 +225,11 @@ cfg.AddConsumer<OrderConsumer>("orders-queue", c =>
 
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
-| `GenerateExchange` | bool | `true` | Create the exchange |
+| `GenerateExchange` | bool | on only if `ExchangeName` or `RoutingKey` is set | Declare an exchange and bind the queue to it. `true` forces it with the default names; `false` suppresses it. See [When an exchange is generated](#when-an-exchange-is-generated) (changed in v8.5.0). |
 | `GenerateDeadletterQueue` | bool | `true` | Create dead-letter queue and exchange |
 | `ExchangeType` | ExchangeType | `Direct` | `Direct`, `Fanout`, `Topic`, or `Headers` |
-| `ExchangeName` | string? | `null` | Custom name (defaults to `{queue}-exchange`) |
-| `RoutingKey` | string? | `null` | Custom routing key (defaults to `{queue}-routing-key`) |
+| `ExchangeName` | string? | `null` | Exchange to declare and bind; setting it asks for the exchange. A generated exchange without a name is `{queue}-exchange` |
+| `RoutingKey` | string? | `null` | Binding key; setting it asks for the exchange. A generated exchange without a key is bound with `{queue}-routing-key` |
 | `DurableExchange` | bool | `true` | Exchange survives broker restart |
 | `DurableQueue` | bool | `true` | Queue survives broker restart. **Keep `true` for durability:** RabbitMQ 4.3+ denies non-durable, non-exclusive queues by default (`transient_nonexcl_queues` deprecated), so `DurableQueue = false` on a non-exclusive consumer queue is rejected. See [RabbitMQ 4.x compatibility](../README.md#rabbitmq-4x-compatibility). |
 | `ExclusiveQueue` | bool | `false` | Queue limited to declaring connection |

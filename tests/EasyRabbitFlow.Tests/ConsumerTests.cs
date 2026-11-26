@@ -1690,4 +1690,90 @@ public class ConsumerTests
 
         Assert.Equal("explicit-1", Assert.Single(ExplicitInterfaceConsumer.Received).Id);
     }
+
+    private static async Task<bool> ExchangeExistsAsync(IConnection conn, string exchange)
+    {
+        // A passive declare of a missing exchange closes its channel with 404, so each check gets its own.
+        using var ch = await conn.CreateChannelAsync();
+
+        try
+        {
+            await ch.ExchangeDeclarePassiveAsync(exchange);
+            return true;
+        }
+        catch (RabbitMQ.Client.Exceptions.OperationInterruptedException ex) when (ex.ShutdownReason?.ReplyCode == 404)
+        {
+            return false;
+        }
+    }
+
+    [Fact]
+    public async Task AutoGenerate_DeclaresAnExchangeOnlyWhenTheRegistrationAsksForOne()
+    {
+        TestConsumer.Reset();
+
+        var suffix = Guid.NewGuid().ToString("N");
+        var plainQueue = $"test-bare-queue-{suffix}";
+        var boundQueue = $"test-default-bound-{suffix}";
+
+        var sp = _fixture.BuildServiceProviderWithConsumers(settings =>
+        {
+            // Nothing about exchanges: the consumer gets its queue and dead-letter topology, no exchange of its own.
+            settings.AddConsumer<TestConsumer>(plainQueue, cfg => cfg.AutoGenerate = true);
+
+            // Asked for explicitly, without names: the exchange and binding use the default names.
+            settings.AddConsumer<TestConsumer>(boundQueue, cfg =>
+            {
+                cfg.AutoGenerate = true;
+                cfg.ConfigureAutoGenerate(ag =>
+                {
+                    ag.GenerateExchange = true;
+                    ag.GenerateDeadletterQueue = false;
+                });
+            });
+        });
+
+        var hostedService = sp.GetServices<IHostedService>().First();
+        await hostedService.StartAsync(CancellationToken.None);
+        await Task.Delay(500);
+
+        using var conn = await _fixture.CreateDirectConnectionAsync();
+
+        try
+        {
+            Assert.False(await ExchangeExistsAsync(conn, $"{plainQueue}-exchange"));
+            Assert.True(await ExchangeExistsAsync(conn, $"{plainQueue}-deadletter-exchange"));
+            Assert.True(await ExchangeExistsAsync(conn, $"{boundQueue}-exchange"));
+
+            var publisher = sp.GetRequiredService<IRabbitFlowPublisher>();
+
+            // The queue without an exchange is reached by name, through the broker's default exchange.
+            var toQueue = await publisher.PublishAsync(new TestEvent { Id = "by-queue-name" }, queueName: plainQueue);
+            var toExchange = await publisher.PublishAsync(new TestEvent { Id = "by-default-exchange" },
+                exchangeName: $"{boundQueue}-exchange", routingKey: $"{boundQueue}-routing-key",
+                options: new EasyRabbitFlow.Settings.PublishOptions { Mandatory = true });
+
+            Assert.True(toQueue.Success, toQueue.Error?.ToString());
+            Assert.True(toExchange.Success, toExchange.Error?.ToString());
+
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+            while (TestConsumer.ReceivedMessages.Count < 2 && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(100);
+            }
+
+            Assert.Equal(new[] { "by-default-exchange", "by-queue-name" }, TestConsumer.ReceivedMessages.Select(m => m.Id).OrderBy(id => id));
+        }
+        finally
+        {
+            await hostedService.StopAsync(CancellationToken.None);
+
+            using var cleanup = await conn.CreateChannelAsync();
+            await cleanup.QueueDeleteAsync(plainQueue);
+            await cleanup.QueueDeleteAsync($"{plainQueue}-deadletter");
+            await cleanup.ExchangeDeleteAsync($"{plainQueue}-deadletter-exchange");
+            await cleanup.QueueDeleteAsync(boundQueue);
+            await cleanup.ExchangeDeleteAsync($"{boundQueue}-exchange");
+        }
+    }
 }

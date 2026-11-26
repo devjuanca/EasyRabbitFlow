@@ -8,10 +8,30 @@ namespace EasyRabbitFlow.Settings
     /// <typeparam name="TConsumer">Type of the consumer.</typeparam>
     public class AutoGenerateSettings<TConsumer> where TConsumer : class
     {
+        private bool? _generateExchange;
+
         /// <summary>
-        /// Gets or sets a value indicating whether to generate an exchange. Default is true.
+        /// Whether to declare an exchange and bind the queue to it.
+        /// <para>
+        /// When not set, an exchange is generated only if this registration asks for one by setting
+        /// <see cref="ExchangeName"/> or <see cref="RoutingKey"/>. A consumer that sets neither gets just its queue
+        /// (plus the dead-letter topology): messages published to the queue by name travel through the broker's
+        /// default exchange and need no exchange of their own.
+        /// </para>
+        /// <para>
+        /// Set it to <c>true</c> to generate the exchange with the default names (<c>{queue}-exchange</c>, bound with
+        /// <c>{queue}-routing-key</c>), or to <c>false</c> to bind nothing even when a name is set.
+        /// </para>
         /// </summary>
-        public bool GenerateExchange { get; set; } = true;
+        /// <remarks>
+        /// Changed in v8.5.0: earlier versions generated <c>{queue}-exchange</c> for every auto-generated consumer
+        /// unless this was set to <c>false</c>.
+        /// </remarks>
+        public bool GenerateExchange
+        {
+            get => _generateExchange ?? (!string.IsNullOrWhiteSpace(ExchangeName) || !string.IsNullOrWhiteSpace(RoutingKey));
+            set => _generateExchange = value;
+        }
 
         /// <summary>
         /// Gets or sets a value indicating wether to generate and bind a deadletter queue. Default is true.
@@ -24,12 +44,15 @@ namespace EasyRabbitFlow.Settings
         public ExchangeType ExchangeType { get; set; } = ExchangeType.Direct;
 
         /// <summary>
-        /// Gets or sets the name of the exchange to be generated.
+        /// Name of the exchange to generate and bind the queue to. Setting it asks for the exchange (see
+        /// <see cref="GenerateExchange"/>). When an exchange is generated without a name, it is <c>{queue}-exchange</c>.
         /// </summary>
         public string? ExchangeName { get; set; }
 
         /// <summary>
-        /// Gets or sets the routing key for the exchange.
+        /// Routing key of the binding between the generated exchange and the queue. Setting it asks for the exchange
+        /// (see <see cref="GenerateExchange"/>). When an exchange is generated without a routing key, it is
+        /// <c>{queue}-routing-key</c>.
         /// </summary>
         public string? RoutingKey { get; set; }
 
