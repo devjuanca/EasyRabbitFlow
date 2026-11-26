@@ -376,8 +376,14 @@ public class PublisherTests
             Assert.False(result.Success);
             Assert.IsType<EasyRabbitFlow.Exceptions.RabbitFlowUnroutableMessageException>(result.Error);
             Assert.Equal((uint)deliveredCount, await ch.MessageCountAsync(name));
+            Assert.Equal(EasyRabbitFlow.Settings.PublishOutcome.Returned, result.Outcome);
+
+            // Transactional: all three were published inside the transaction; none is reported as confirmed because
+            // a message was returned. Confirm: the batch stops at the returned message, "last" is never sent.
             Assert.Equal(mode == EasyRabbitFlow.Settings.ChannelMode.Transactional
-                ? new[] { "first", "unroutable", "last" } : new[] { "first" }, result.MessageIds);
+                ? new[] { "first", "unroutable", "last" } : new[] { "first", "unroutable" }, result.MessageIds);
+            Assert.Equal(mode == EasyRabbitFlow.Settings.ChannelMode.Transactional
+                ? Array.Empty<string>() : new[] { "first" }, result.ConfirmedMessageIds);
         }
         finally
         {
@@ -426,7 +432,9 @@ public class PublisherTests
             var result = await publisher.PublishBatchAsync(messages, queue, EasyRabbitFlow.Settings.ChannelMode.Confirm, messageIdSelector: m => m.Id);
 
             Assert.True(result.Success, result.Error?.ToString());
+            Assert.Equal(EasyRabbitFlow.Settings.PublishOutcome.Confirmed, result.Outcome);
             Assert.Equal(expectedIds, result.MessageIds);
+            Assert.Equal(expectedIds, result.ConfirmedMessageIds);
             Assert.Equal(expectedIds, await DrainMessageIdsAsync(ch, queue, 250));
         }
         finally
@@ -454,8 +462,10 @@ public class PublisherTests
 
             Assert.False(result.Success);
             Assert.IsType<ArgumentNullException>(result.Error);
+            Assert.Equal(EasyRabbitFlow.Settings.PublishOutcome.NotSent, result.Outcome);
             Assert.Equal(250, result.MessageCount);
             Assert.Equal(expectedIds, result.MessageIds);
+            Assert.Equal(expectedIds, result.ConfirmedMessageIds);
             Assert.Equal(expectedIds, await DrainMessageIdsAsync(ch, queue, 150));
             Assert.Equal(0u, await ch.MessageCountAsync(queue));
         }
@@ -484,7 +494,9 @@ public class PublisherTests
 
             Assert.False(result.Success);
             Assert.NotNull(result.Error);
+            Assert.Equal(EasyRabbitFlow.Settings.PublishOutcome.NotSent, result.Outcome);
             Assert.Equal(expectedIds, result.MessageIds);
+            Assert.Equal(expectedIds, result.ConfirmedMessageIds);
             Assert.Equal(expectedIds, await DrainMessageIdsAsync(ch, queue, 150));
             Assert.Equal(0u, await ch.MessageCountAsync(queue));
         }
@@ -518,11 +530,14 @@ public class PublisherTests
 
             Assert.False(result.Success);
             Assert.NotNull(result.Error);
+            Assert.Equal(EasyRabbitFlow.Settings.PublishOutcome.Rejected, result.Outcome);
 
             var inQueue = await DrainMessageIdsAsync(ch, queue, 5);
 
+            // All twenty were sent in one window; the broker accepted exactly the ones that fit.
             Assert.Equal(5, inQueue.Count);
-            Assert.Equal(inQueue, result.MessageIds);
+            Assert.Equal(messages.Select(m => m.Id), result.MessageIds);
+            Assert.Equal(inQueue, result.ConfirmedMessageIds);
         }
         finally
         {
@@ -594,7 +609,10 @@ public class PublisherTests
 
             Assert.False(result.Success);
             Assert.IsAssignableFrom<OperationCanceledException>(result.Error);
-            Assert.Empty(result.MessageIds);
+            Assert.Empty(result.ConfirmedMessageIds);
+
+            // Handed to the channel with a cancelled token: the library cannot tell whether the broker took it.
+            Assert.Equal(EasyRabbitFlow.Settings.PublishOutcome.Unknown, result.Outcome);
         }
         finally
         {
@@ -633,6 +651,104 @@ public class PublisherTests
             // A transactional batch never uses the confirm pool.
             Assert.True((await publisherContract.PublishBatchAsync(messages, queue, EasyRabbitFlow.Settings.ChannelMode.Transactional)).Success);
             Assert.Equal(0, GetPooledChannelCount(publisher));
+        }
+        finally
+        {
+            await ch.QueueDeleteAsync(queue);
+        }
+    }
+
+    [Fact]
+    public async Task PublishAsync_Outcome_TellsApartConfirmedReturnedRejectedNotSentAndUnknown()
+    {
+        var queue = $"test-outcome-{Guid.NewGuid():N}";
+        var fullQueue = $"test-outcome-full-{Guid.NewGuid():N}";
+        await using var sp = (ServiceProvider)_fixture.BuildServiceProvider();
+        var publisher = sp.GetRequiredService<IRabbitFlowPublisher>();
+        using var conn = await _fixture.CreateDirectConnectionAsync();
+        using var ch = await conn.CreateChannelAsync();
+        await ch.QueueDeclareAsync(queue, durable: true, exclusive: false, autoDelete: false);
+        await ch.QueueDeclareAsync(fullQueue, durable: true, exclusive: false, autoDelete: false, arguments: new Dictionary<string, object?>
+        {
+            ["x-queue-type"] = "classic",
+            ["x-max-length"] = 1,
+            ["x-overflow"] = "reject-publish"
+        });
+
+        try
+        {
+            // Confirmed: the broker took it.
+            var confirmed = await publisher.PublishAsync(new TestEvent { Id = "ok" }, queueName: queue);
+            Assert.True(confirmed.Success);
+            Assert.Equal(EasyRabbitFlow.Settings.PublishOutcome.Confirmed, confirmed.Outcome);
+
+            // Returned: mandatory, and no queue with that name.
+            var returned = await publisher.PublishAsync(new TestEvent { Id = "nowhere" }, queueName: $"missing-{Guid.NewGuid():N}",
+                options: new EasyRabbitFlow.Settings.PublishOptions { Mandatory = true });
+            Assert.False(returned.Success);
+            Assert.Equal(EasyRabbitFlow.Settings.PublishOutcome.Returned, returned.Outcome);
+
+            // Rejected: the queue is full and refuses new messages.
+            Assert.True((await publisher.PublishAsync(new TestEvent { Id = "fills-it" }, queueName: fullQueue)).Success);
+            var rejected = await publisher.PublishAsync(new TestEvent { Id = "one-too-many" }, queueName: fullQueue);
+            Assert.False(rejected.Success);
+            Assert.Equal(EasyRabbitFlow.Settings.PublishOutcome.Rejected, rejected.Outcome);
+
+            // NotSent: it could not even be serialized, so nothing reached the broker.
+            var notSent = await publisher.PublishAsync(new PoisonSerializationEvent { Id = "bad", ShouldThrow = true }, queueName: queue);
+            Assert.False(notSent.Success);
+            Assert.Equal(EasyRabbitFlow.Settings.PublishOutcome.NotSent, notSent.Outcome);
+
+            // Unknown: handed to the channel with a token that is already cancelled. A successful publish first
+            // leaves a channel in the pool, so the cancelled one gets as far as the channel.
+            Assert.True((await publisher.PublishAsync(new TestEvent { Id = "warm" }, queueName: queue)).Success);
+            using var cancelled = new CancellationTokenSource();
+            cancelled.Cancel();
+            var unknown = await publisher.PublishAsync(new TestEvent { Id = "cancelled" }, queueName: queue, cancellationToken: cancelled.Token);
+            Assert.False(unknown.Success);
+            Assert.Equal(EasyRabbitFlow.Settings.PublishOutcome.Unknown, unknown.Outcome);
+
+            Assert.Equal(1u, await ch.MessageCountAsync(fullQueue));
+        }
+        finally
+        {
+            await ch.QueueDeleteAsync(queue);
+            await ch.QueueDeleteAsync(fullQueue);
+        }
+    }
+
+    [Fact]
+    public async Task PublishBatchAsync_Transactional_FailureBeforeCommit_IsNotSent_AndDeliversNothing()
+    {
+        var queue = $"test-outcome-tx-{Guid.NewGuid():N}";
+        await using var sp = (ServiceProvider)_fixture.BuildServiceProvider();
+        var publisher = sp.GetRequiredService<IRabbitFlowPublisher>();
+        using var conn = await _fixture.CreateDirectConnectionAsync();
+        using var ch = await conn.CreateChannelAsync();
+        await ch.QueueDeclareAsync(queue, durable: true, exclusive: false, autoDelete: false);
+
+        try
+        {
+            // The third message cannot be serialized: the two before it were published inside a transaction that is
+            // never committed.
+            var messages = Enumerable.Range(0, 5).Select(i => new PoisonSerializationEvent { Id = $"m-{i}", ShouldThrow = i == 2 }).ToList();
+
+            var result = await publisher.PublishBatchAsync(messages, queue, EasyRabbitFlow.Settings.ChannelMode.Transactional, messageIdSelector: m => m.Id);
+
+            Assert.False(result.Success);
+            Assert.Equal(EasyRabbitFlow.Settings.PublishOutcome.NotSent, result.Outcome);
+            Assert.Equal(new[] { "m-0", "m-1" }, result.MessageIds);
+            Assert.Empty(result.ConfirmedMessageIds);
+
+            await Task.Delay(300);
+            Assert.Equal(0u, await ch.MessageCountAsync(queue));
+
+            var committed = await publisher.PublishBatchAsync(
+                Enumerable.Range(0, 3).Select(i => new TestEvent { Id = $"ok-{i}" }).ToList(), queue,
+                EasyRabbitFlow.Settings.ChannelMode.Transactional, messageIdSelector: m => m.Id);
+
+            Assert.Equal(EasyRabbitFlow.Settings.PublishOutcome.Confirmed, committed.Outcome);
+            Assert.Equal(new[] { "ok-0", "ok-1", "ok-2" }, committed.ConfirmedMessageIds);
         }
         finally
         {

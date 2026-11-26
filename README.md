@@ -21,6 +21,8 @@
 
 > v9.0.0 changes some behaviors. See [Breaking Changes (v9.0.0)](#breaking-changes-v900) before upgrading.
 
+- **Explicit publish outcome** — `PublishResult.Outcome` and `BatchPublishResult.Outcome` say what is known about a publication: `Confirmed`, `Returned`, `Rejected`, `NotSent` or `Unknown`. A caller that retries (an application, an outbox) can tell a failure that delivered nothing from one whose fate is unknown and may duplicate. Batches also report `ConfirmedMessageIds`. See [Publish outcome](docs/publishing.md#publish-outcome).
+
 - **Breaking: an exchange is generated only when asked for** — with `AutoGenerate = true` a consumer no longer gets a `{queue}-exchange` of its own by default; the queue is reached by name through the broker's default exchange. Setting `ExchangeName`, `RoutingKey` or `GenerateExchange = true` declares the exchange as before. See [When an exchange is generated](docs/consumers.md#when-an-exchange-is-generated).
 - **Breaking: obsolete members removed** — `ConfigureRetryPolicy` and in-process retries (a delivery now gets one handler attempt; retries come from the dead-letter reprocessor), `PublisherConnectionOptions.DisposePublisherConnection` (it closed the connection under publishes still in flight) and the unused `RabbitFlowOverRetriesException`. See [Retries](docs/consumers.md#retries) and [Breaking Changes (v9.0.0)](#breaking-changes-v900).
 - **Cancellation honoured while connecting** — `IRabbitFlowState.GetConsumersCountAsync` / `HasConsumersAsync` now pass their cancellation token when opening the connection.
@@ -321,7 +323,13 @@ A consumer class registered for several queues used to share the last registrati
 
 **A `Confirm` batch can send messages after one the broker refuses**
 
-`PublishBatchAsync` in `Confirm` mode without `Mandatory` now awaits confirmations in windows of up to 128 messages. A message the broker refuses (a nack) is known when its window is awaited, so the rest of that window has already been sent; before, nothing was sent after the first refused message. `MessageIds` lists exactly the messages the broker confirmed. A message that cannot be sent at all (`null`, empty `MessageId`, serialization error) still ends the batch at that message, and batches with `Mandatory = true` still publish one message at a time.
+`PublishBatchAsync` in `Confirm` mode without `Mandatory` now awaits confirmations in windows of up to 128 messages. A message the broker refuses (a nack) is known when its window is awaited, so the rest of that window has already been sent; before, nothing was sent after the first refused message. A message that cannot be sent at all (`null`, empty `MessageId`, serialization error) still ends the batch at that message, and batches with `Mandatory = true` still publish one message at a time.
+
+**`BatchPublishResult.MessageIds` lists the messages sent, not the confirmed ones**
+
+In `Confirm` mode `MessageIds` used to contain only the messages the broker had confirmed. It now contains, in both modes, the messages that were handed to the broker, and the confirmed ones are in the new `ConfirmedMessageIds`.
+
+**Migration:** code that reads `MessageIds` of a failed `Confirm` batch to know what was delivered must read `ConfirmedMessageIds` instead. For a successful batch both lists are the same.
 
 **In-process retries are removed (`ConfigureRetryPolicy`, `RetryPolicy<TConsumer>`)**
 

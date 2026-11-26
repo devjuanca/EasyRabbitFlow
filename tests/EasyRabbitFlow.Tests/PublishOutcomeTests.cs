@@ -1,0 +1,74 @@
+using EasyRabbitFlow.Exceptions;
+using EasyRabbitFlow.Services;
+using EasyRabbitFlow.Settings;
+
+namespace EasyRabbitFlow.Tests;
+
+public class PublishOutcomeTests
+{
+    private static readonly Exception Cancelled = new OperationCanceledException();
+
+    private static readonly Exception ConnectionLost = new System.IO.IOException("connection reset");
+
+    private static readonly Exception Unroutable = new RabbitFlowUnroutableMessageException("orders", "eu", 312, "NO_ROUTE");
+
+    [Fact]
+    public void NothingHandedToTheBroker_IsNotSent_WhateverTheError()
+    {
+        Assert.Equal(PublishOutcome.NotSent, RabbitFlowPublisher.ClassifyFailure(Cancelled, handedToBroker: false));
+        Assert.Equal(PublishOutcome.NotSent, RabbitFlowPublisher.ClassifyFailure(ConnectionLost, handedToBroker: false));
+        Assert.Equal(PublishOutcome.NotSent, RabbitFlowPublisher.ClassifyFailure(new InvalidOperationException("serialization"), handedToBroker: false));
+    }
+
+    [Fact]
+    public void ReturnedMessage_IsReturned()
+    {
+        Assert.Equal(PublishOutcome.Returned, RabbitFlowPublisher.ClassifyFailure(Unroutable, handedToBroker: true));
+    }
+
+    [Fact]
+    public void CancellationOrLostConnection_AfterHandingTheMessage_IsUnknown_NeverNotSent()
+    {
+        // The broker may have accepted the message before the confirmation was lost: claiming "not sent" here would
+        // invite a retry that duplicates it.
+        Assert.Equal(PublishOutcome.Unknown, RabbitFlowPublisher.ClassifyFailure(Cancelled, handedToBroker: true));
+        Assert.Equal(PublishOutcome.Unknown, RabbitFlowPublisher.ClassifyFailure(ConnectionLost, handedToBroker: true));
+        Assert.Equal(PublishOutcome.Unknown, RabbitFlowPublisher.ClassifyFailure(new TimeoutException(), handedToBroker: true));
+    }
+
+    [Theory]
+    [InlineData(ChannelMode.Confirm)]
+    [InlineData(ChannelMode.Transactional)]
+    public void Batch_FailedBeforeSendingTheMessage_IsNotSent(ChannelMode mode)
+    {
+        Assert.Equal(PublishOutcome.NotSent, RabbitFlowPublisher.ClassifyBatchFailure(new ArgumentNullException("messages[3]"), failedBeforeSend: true, mode, commitStarted: false));
+    }
+
+    [Fact]
+    public void TransactionalBatch_ThatNeverReachedTheCommit_IsNotSent_EvenAfterPublishing()
+    {
+        // Whatever was published inside the transaction is discarded with it.
+        Assert.Equal(PublishOutcome.NotSent, RabbitFlowPublisher.ClassifyBatchFailure(ConnectionLost, failedBeforeSend: false, ChannelMode.Transactional, commitStarted: false));
+        Assert.Equal(PublishOutcome.NotSent, RabbitFlowPublisher.ClassifyBatchFailure(Cancelled, failedBeforeSend: false, ChannelMode.Transactional, commitStarted: false));
+    }
+
+    [Fact]
+    public void TransactionalBatch_WhoseCommitDidNotComplete_IsUnknown()
+    {
+        Assert.Equal(PublishOutcome.Unknown, RabbitFlowPublisher.ClassifyBatchFailure(Cancelled, failedBeforeSend: false, ChannelMode.Transactional, commitStarted: true));
+        Assert.Equal(PublishOutcome.Unknown, RabbitFlowPublisher.ClassifyBatchFailure(ConnectionLost, failedBeforeSend: false, ChannelMode.Transactional, commitStarted: true));
+    }
+
+    [Fact]
+    public void TransactionalBatch_CommittedWithAReturnedMessage_IsReturned()
+    {
+        Assert.Equal(PublishOutcome.Returned, RabbitFlowPublisher.ClassifyBatchFailure(Unroutable, failedBeforeSend: false, ChannelMode.Transactional, commitStarted: true));
+    }
+
+    [Fact]
+    public void ConfirmBatch_FailureOfAMessageAlreadySent_FollowsTheSingleMessageRules()
+    {
+        Assert.Equal(PublishOutcome.Unknown, RabbitFlowPublisher.ClassifyBatchFailure(Cancelled, failedBeforeSend: false, ChannelMode.Confirm, commitStarted: false));
+        Assert.Equal(PublishOutcome.Returned, RabbitFlowPublisher.ClassifyBatchFailure(Unroutable, failedBeforeSend: false, ChannelMode.Confirm, commitStarted: false));
+    }
+}

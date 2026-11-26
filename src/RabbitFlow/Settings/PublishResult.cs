@@ -16,6 +16,14 @@ namespace EasyRabbitFlow.Settings
         public bool Success { get; }
 
         /// <summary>
+        /// Gets what is known about the publication: confirmed, returned, rejected, never sent, or unknown.
+        /// <see cref="Success"/> is <c>true</c> exactly when this is <see cref="PublishOutcome.Confirmed"/>.
+        /// Read it before retrying a failed publish: only <see cref="PublishOutcome.NotSent"/>,
+        /// <see cref="PublishOutcome.Returned"/> and <see cref="PublishOutcome.Rejected"/> rule out a duplicate.
+        /// </summary>
+        public PublishOutcome Outcome { get; }
+
+        /// <summary>
         /// Gets the identifier assigned to the published message. Always populated:
         /// either the value supplied by the caller via the <c>messageId</c> parameter (deterministic key for idempotency),
         /// or a unique GUID generated automatically when no value is supplied.
@@ -44,9 +52,10 @@ namespace EasyRabbitFlow.Settings
         /// </summary>
         public Exception? Error { get; }
 
-        private PublishResult(bool success, string destination, string routingKey, string messageId, Exception? error)
+        private PublishResult(PublishOutcome outcome, string destination, string routingKey, string messageId, Exception? error)
         {
-            Success = success;
+            Outcome = outcome;
+            Success = outcome == PublishOutcome.Confirmed;
             Destination = destination;
             RoutingKey = routingKey;
             MessageId = messageId;
@@ -55,10 +64,14 @@ namespace EasyRabbitFlow.Settings
         }
 
         internal static PublishResult Successful(string destination, string routingKey, string messageId)
-            => new PublishResult(true, destination, routingKey, messageId, null);
+            => new PublishResult(PublishOutcome.Confirmed, destination, routingKey, messageId, null);
 
+        // Without a known outcome the conservative answer is Unknown: it never claims the message was not sent.
         internal static PublishResult Failed(string destination, string routingKey, string messageId, Exception error)
-            => new PublishResult(false, destination, routingKey, messageId, error);
+            => new PublishResult(PublishOutcome.Unknown, destination, routingKey, messageId, error);
+
+        internal static PublishResult Failed(string destination, string routingKey, string messageId, Exception error, PublishOutcome outcome)
+            => new PublishResult(outcome, destination, routingKey, messageId, error);
     }
 
     /// <summary>
@@ -91,12 +104,25 @@ namespace EasyRabbitFlow.Settings
         public int MessageCount { get; }
 
         /// <summary>
-        /// Gets the identifiers assigned to each message in the batch, in the same order as the input list.
-        /// Contains IDs for publish calls that completed, using the selector or generated GUIDs.
-        /// Transactional returns detected at commit leave all submitted IDs, including returned messages.
-        /// This list is not a delivery receipt.
+        /// Gets what failed the batch, or <see cref="PublishOutcome.Confirmed"/> when every message was published.
+        /// For a failed batch it describes the message or step that ended it; <see cref="ConfirmedMessageIds"/>
+        /// lists what the broker had accepted by then.
+        /// </summary>
+        public PublishOutcome Outcome { get; }
+
+        /// <summary>
+        /// Gets the identifiers of the messages that were handed to the broker, in input order, using the selector
+        /// or generated GUIDs. It stops at the message that ended the batch. This list is not a delivery receipt:
+        /// see <see cref="ConfirmedMessageIds"/>.
         /// </summary>
         public IReadOnlyList<string> MessageIds { get; }
+
+        /// <summary>
+        /// Gets the identifiers of the messages the broker accepted, in input order. In <c>Confirm</c> mode these
+        /// are the individually confirmed messages, also when the batch failed. In <c>Transactional</c> mode it is
+        /// every message once the transaction is committed and no message was returned, and empty otherwise.
+        /// </summary>
+        public IReadOnlyList<string> ConfirmedMessageIds { get; }
 
         /// <summary>
         /// Gets the UTC timestamp when the batch publish operation was executed.
@@ -117,22 +143,28 @@ namespace EasyRabbitFlow.Settings
         /// </summary>
         public Exception? Error { get; }
 
-        private BatchPublishResult(bool success, string destination, string routingKey, ChannelMode channelMode, int messageCount, IReadOnlyList<string> messageIds, Exception? error)
+        private BatchPublishResult(PublishOutcome outcome, string destination, string routingKey, ChannelMode channelMode, int messageCount, IReadOnlyList<string> messageIds, IReadOnlyList<string> confirmedMessageIds, Exception? error)
         {
-            Success = success;
+            Outcome = outcome;
+            Success = outcome == PublishOutcome.Confirmed;
             Destination = destination;
             RoutingKey = routingKey;
             ChannelMode = channelMode;
             MessageCount = messageCount;
             MessageIds = messageIds;
+            ConfirmedMessageIds = confirmedMessageIds;
             TimestampUtc = DateTime.UtcNow;
             Error = error;
         }
 
         internal static BatchPublishResult Successful(string destination, string routingKey, ChannelMode channelMode, int messageCount, IReadOnlyList<string> messageIds)
-            => new BatchPublishResult(true, destination, routingKey, channelMode, messageCount, messageIds, null);
+            => new BatchPublishResult(PublishOutcome.Confirmed, destination, routingKey, channelMode, messageCount, messageIds, messageIds, null);
 
+        // Without a known outcome the conservative answer is Unknown, with nothing reported as confirmed.
         internal static BatchPublishResult Failed(string destination, string routingKey, ChannelMode channelMode, int messageCount, IReadOnlyList<string> messageIds, Exception error)
-            => new BatchPublishResult(false, destination, routingKey, channelMode, messageCount, messageIds, error);
+            => new BatchPublishResult(PublishOutcome.Unknown, destination, routingKey, channelMode, messageCount, messageIds, Array.Empty<string>(), error);
+
+        internal static BatchPublishResult Failed(string destination, string routingKey, ChannelMode channelMode, int messageCount, IReadOnlyList<string> messageIds, IReadOnlyList<string> confirmedMessageIds, Exception error, PublishOutcome outcome)
+            => new BatchPublishResult(outcome, destination, routingKey, channelMode, messageCount, messageIds, confirmedMessageIds, error);
     }
 }

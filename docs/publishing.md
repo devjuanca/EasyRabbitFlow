@@ -41,8 +41,8 @@ The publisher reports a broker return through `Success = false` and `Error = Rab
 | Operation | Behavior with `Mandatory = true` |
 |---|---|
 | Single publish | Waits for the confirm; a return produces a failed result. |
-| Batch, `Confirm` | Publishes one message at a time and stops at the first failed publish, sending nothing after it. Previously confirmed messages remain delivered. `MessageIds` contains only successful prior publishes. |
-| Batch, `Transactional` | Collects returns before `tx.commit-ok`. Any return produces a failed result with the first return's details. Routed messages may already be delivered; no rollback is attempted after commit starts. `MessageIds` contains all submitted message IDs, including returned messages. |
+| Batch, `Confirm` | Publishes one message at a time and stops at the first failed publish, sending nothing after it. Previously confirmed messages remain delivered: they are listed in `ConfirmedMessageIds`. `MessageIds` also includes the returned message, which was sent. `Outcome` is `Returned`. |
+| Batch, `Transactional` | Collects returns before `tx.commit-ok`. Any return produces a failed result with the first return's details. Routed messages may already be delivered; no rollback is attempted after commit starts. `MessageIds` contains all submitted message IDs, including returned messages; `ConfirmedMessageIds` is empty, because the library cannot tell which ones were routed. `Outcome` is `Returned`. |
 
 For a batch, pass `options: new PublishOptions { Mandatory = true }` to `PublishBatchAsync`, with either channel mode. **A failed result does not mean that no messages were delivered.** Retrying a whole batch can duplicate messages; use stable IDs and idempotent consumers. Connection loss or cancellation during commit can also leave an unknown outcome.
 
@@ -110,7 +110,8 @@ Task<PublishResult> PublishAsync<TEvent>(TEvent message, string queueName,
 
 | Property | Type | Description |
 |----------|------|-------------|
-| `Success` | bool | Whether the broker confirmed the publication and, when `Mandatory = true`, did not return it. Does not indicate consumer processing. |
+| `Success` | bool | Whether the broker confirmed the publication and, when `Mandatory = true`, did not return it. Does not indicate consumer processing. Same as `Outcome == Confirmed`. |
+| `Outcome` | PublishOutcome | What is known about the publication (v9.0.0): `Confirmed`, `Returned`, `Rejected`, `NotSent` or `Unknown`. See [Publish outcome](#publish-outcome). |
 | `MessageId` | string | Identifier of the published message — caller-supplied via `messageId` parameter or auto-generated GUID. Always populated. |
 | `Destination` | string | Target exchange or queue name |
 | `RoutingKey` | string | Routing key used (empty for queue publishes) |
@@ -128,8 +129,8 @@ A `Transactional` batch opens its own dedicated channel. A `Confirm` batch rents
 
 **How a `Confirm` batch waits for confirmations (v9.0.0).** Messages are sent in order in windows of up to 128 and the confirmations of a window are awaited together, instead of one broker round trip per message. In the [benchmarks](../benchmarks/README.md) this makes a `Confirm` batch about as fast as a `Transactional` one. What it means for failures:
 
-- A message that cannot be sent at all — a `null` entry, an empty `MessageId` from the selector, a serialization error — ends the batch at that message: every earlier message is confirmed and listed in `MessageIds`, and nothing after it is sent.
-- A message the **broker refuses** (a nack, for example a full queue with `x-overflow = reject-publish`) is only known when its window is awaited, so the remaining messages of that window have already been sent. The batch fails, later windows are not sent, and `MessageIds` lists exactly the messages the broker confirmed — which may then skip the refused ones.
+- A message that cannot be sent at all — a `null` entry, an empty `MessageId` from the selector, a serialization error — ends the batch at that message: every earlier message is confirmed and listed in `MessageIds` and `ConfirmedMessageIds`, nothing after it is sent, and `Outcome` is `NotSent`.
+- A message the **broker refuses** (a nack, for example a full queue with `x-overflow = reject-publish`) is only known when its window is awaited, so the remaining messages of that window have already been sent. The batch fails with `Outcome = Rejected`, later windows are not sent, `MessageIds` lists every message of the windows that were sent, and `ConfirmedMessageIds` lists exactly the ones the broker confirmed — which may then skip the refused ones.
 - With `Mandatory = true` the batch does not use windows: it publishes one message at a time and stops at the first one the broker cannot route.
 
 > **Queue types and broker versions.** Both modes work against classic and quorum queues on RabbitMQ 3.13 and 4.x
@@ -183,16 +184,57 @@ Task<BatchPublishResult> PublishBatchAsync<TEvent>(IReadOnlyList<TEvent> message
 |----------|------|-------------|
 | `Success` | bool | Whether the batch completed under the selected mode and mandatory routing policy. Failure does not imply zero deliveries. |
 | `MessageCount` | int | Number of messages in the batch |
-| `MessageIds` | IReadOnlyList\<string\> | IDs in input order for messages whose publish call completed. Before-commit failures can leave a partial list. Transactional returns detected at commit leave the full list, including returned messages; it is not a delivery receipt. |
+| `Outcome` | PublishOutcome | `Confirmed` when the whole batch was published; otherwise what ended it (v9.0.0). See [Publish outcome](#publish-outcome). |
+| `MessageIds` | IReadOnlyList\<string\> | IDs, in input order, of the messages that were handed to the broker; it stops at the message that ended the batch. Not a delivery receipt. **Changed in v9.0.0:** in `Confirm` mode it used to list only the confirmed messages; those are now in `ConfirmedMessageIds`. |
+| `ConfirmedMessageIds` | IReadOnlyList\<string\> | IDs, in input order, of the messages the broker accepted (v9.0.0). `Confirm`: the individually confirmed ones, also when the batch failed. `Transactional`: every message once the transaction is committed with nothing returned, and empty otherwise. |
 | `Destination` | string | Target exchange or queue name |
 | `RoutingKey` | string | Routing key used |
 | `ChannelMode` | ChannelMode | Mode used (`Transactional` or `Confirm`) |
 | `TimestampUtc` | DateTime | When the batch was executed |
 | `Error` | Exception? | The exception if `Success` is `false` |
 
+### Publish outcome
+
+`Success = false` alone does not say whether publishing again can create a duplicate. `Outcome` (v9.0.0), on both
+`PublishResult` and `BatchPublishResult`, does:
+
+| `Outcome` | What happened | Is the message in a queue? | Safe to publish again? |
+|-----------|---------------|----------------------------|------------------------|
+| `Confirmed` | The broker confirmed it (a transactional batch: the transaction was committed) | Yes, if it was routable | Not needed |
+| `Returned` | `Mandatory = true` and the broker could not route it | No | Yes, once the route exists |
+| `Rejected` | The broker refused it (a nack — for example a full queue with `x-overflow = reject-publish`) | No | Yes |
+| `NotSent` | It failed before anything reached the broker: no connection or channel, a serialization error, an invalid message. For a transactional batch, also any failure before the commit | No | Yes |
+| `Unknown` | It was handed to the broker and the answer was not learnt: the connection dropped, the wait was cancelled or timed out, a commit did not complete | **Maybe** | It can duplicate: use a deterministic `MessageId` and deduplicate at the consumer |
+
+The classification is conservative on purpose: `NotSent` is reported only when the library can show that nothing was
+handed to the broker. A cancellation after that point is `Unknown`, even though the message often was not delivered.
+
+```csharp
+var result = await publisher.PublishAsync(order, queueName: "orders-queue", messageId: $"order-{order.Id}-created");
+
+switch (result.Outcome)
+{
+    case PublishOutcome.Confirmed:
+        break;
+    case PublishOutcome.NotSent:
+    case PublishOutcome.Returned:
+    case PublishOutcome.Rejected:
+        // Nothing was delivered: retrying cannot duplicate.
+        await RetryLaterAsync(order);
+        break;
+    case PublishOutcome.Unknown:
+        // May have been delivered: retry with the SAME MessageId so the consumer can deduplicate.
+        await RetryLaterAsync(order);
+        break;
+}
+```
+
+For a failed batch, `Outcome` describes the message or step that ended it, and `ConfirmedMessageIds` lists what the
+broker had accepted by then.
+
 ### Idempotency
 
-**An uncertain confirmation is not proof of non-delivery.** Connection loss, cancellation or a timeout while awaiting confirmation can produce `Success = false` after the broker accepted the message. This affects single publishes and both batch modes. `Mandatory` detects returns; it does not remove this ambiguity. Retrying with the same `MessageId` enables application-level deduplication but RabbitMQ does not deduplicate ordinary queue publications by that property alone. See [RabbitMQ reliability](https://www.rabbitmq.com/docs/reliability).
+**An uncertain confirmation is not proof of non-delivery.** Connection loss, cancellation or a timeout while awaiting confirmation can produce `Success = false` after the broker accepted the message; the result then reports [`Outcome = Unknown`](#publish-outcome). This affects single publishes and both batch modes. `Mandatory` detects returns; it does not remove this ambiguity. Retrying with the same `MessageId` enables application-level deduplication but RabbitMQ does not deduplicate ordinary queue publications by that property alone. See [RabbitMQ reliability](https://www.rabbitmq.com/docs/reliability).
 
 Every published message carries a `MessageId` set on `BasicProperties.MessageId` and returned in `PublishResult.MessageId` (or `BatchPublishResult.MessageIds`). There is no opt-out — identification is foundational, not optional.
 

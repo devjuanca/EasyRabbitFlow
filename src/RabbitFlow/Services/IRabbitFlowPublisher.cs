@@ -258,6 +258,9 @@ namespace EasyRabbitFlow.Services
 
             var channelReusable = false;
 
+            // False until the message is handed to the channel: a failure before that point provably sent nothing.
+            var handedToBroker = false;
+
             // Connection and channel acquisition live INSIDE the try: the public contract is that every failure
             // surfaces as PublishResult.Failed, never as a thrown exception the caller didn't sign up for.
             try
@@ -268,7 +271,11 @@ namespace EasyRabbitFlow.Services
 
                 channel = await RentConfirmChannelAsync(connection, cancellationToken);
 
-                await PublishToChannelAsync(channel, @event, destination, routingKey, serializerOptions, isQueue, resolvedMessageId, correlationId, options, cancellationToken);
+                var body = JsonSerializer.SerializeToUtf8Bytes(@event, serializerOptions);
+
+                handedToBroker = true;
+
+                await PublishToChannelAsync(channel, body, destination, routingKey, isQueue, resolvedMessageId, correlationId, options, cancellationToken);
 
                 channelReusable = true;
 
@@ -291,7 +298,7 @@ namespace EasyRabbitFlow.Services
 
                 logger.LogError(ex, "[RABBIT-FLOW]: Error publishing message to {Destination}", destination);
 
-                return PublishResult.Failed(destination, routingKey, resolvedMessageId, ex);
+                return PublishResult.Failed(destination, routingKey, resolvedMessageId, ex, ClassifyFailure(ex, handedToBroker));
             }
             finally
             {
@@ -388,7 +395,7 @@ namespace EasyRabbitFlow.Services
                 throw new ArgumentException("Messages collection must not be null or empty.", nameof(messages));
             }
 
-            var messageIds = new List<string>(messages.Count);
+            var progress = new BatchProgress(messages.Count);
 
             using var activity = RabbitFlowDiagnostics.StartPublish(destination, routingKey, messageId: null, correlationId, messages.Count);
 
@@ -433,7 +440,7 @@ namespace EasyRabbitFlow.Services
 
                 if (channelMode == ChannelMode.Confirm && options?.Mandatory != true)
                 {
-                    await PublishConfirmWindowsAsync(channel, messages, destination, routingKey, serializerOptions, isQueue, messageIdSelector, correlationId, options, messageIds, cancellationToken);
+                    await PublishConfirmWindowsAsync(channel, messages, destination, routingKey, serializerOptions, isQueue, messageIdSelector, correlationId, options, progress, cancellationToken);
                 }
                 else
                 {
@@ -441,20 +448,35 @@ namespace EasyRabbitFlow.Services
                     // confirm batch stops at the first message the broker cannot route, sending nothing after it.
                     for (var i = 0; i < messages.Count; i++)
                     {
+                        progress.FailedBeforeSend = true;
+
                         var messageId = ResolveBatchMessageId(messages, i, messageIdSelector);
 
-                        await PublishToChannelAsync(channel, messages[i], destination, routingKey, serializerOptions, isQueue, messageId, correlationId, options, cancellationToken);
+                        var body = JsonSerializer.SerializeToUtf8Bytes(messages[i], serializerOptions);
 
-                        messageIds.Add(messageId);
+                        progress.FailedBeforeSend = false;
+
+                        progress.Submitted.Add(messageId);
+
+                        await PublishToChannelAsync(channel, body, destination, routingKey, isQueue, messageId, correlationId, options, cancellationToken);
+
+                        if (channelMode == ChannelMode.Confirm)
+                        {
+                            progress.Confirmed.Add(messageId);
+                        }
                     }
                 }
 
                 if (channelMode == ChannelMode.Transactional)
                 {
+                    progress.FailedBeforeSend = false;
                     commitStarted = true;
                     await channel.TxCommitAsync(cancellationToken);
                     var returnError = Volatile.Read(ref returnedMessage);
                     if (returnError != null) throw returnError;
+
+                    // Committed with nothing returned: the whole batch is in.
+                    progress.Confirmed.AddRange(progress.Submitted);
                 }
 
                 channelReusable = true;
@@ -467,7 +489,7 @@ namespace EasyRabbitFlow.Services
 
                 RabbitFlowDiagnostics.PublishedMessages.Add(messages.Count, new KeyValuePair<string, object?>("destination", destination));
 
-                return BatchPublishResult.Successful(destination, routingKey, channelMode, messages.Count, messageIds);
+                return BatchPublishResult.Successful(destination, routingKey, channelMode, messages.Count, progress.Submitted);
             }
             catch (Exception ex)
             {
@@ -490,7 +512,8 @@ namespace EasyRabbitFlow.Services
 
                 logger.LogError(ex, "[RABBIT-FLOW]: Error publishing batch to {Destination}. Mode={Mode}", destination, channelMode);
 
-                return BatchPublishResult.Failed(destination, routingKey, channelMode, messages.Count, messageIds, ex);
+                return BatchPublishResult.Failed(destination, routingKey, channelMode, messages.Count, progress.Submitted, progress.Confirmed, ex,
+                    ClassifyBatchFailure(ex, progress.FailedBeforeSend, channelMode, commitStarted));
             }
             finally
             {
@@ -520,7 +543,7 @@ namespace EasyRabbitFlow.Services
         // batch at that message, exactly as when publishing one by one. A message the broker refuses (nack) is only
         // known once its window is awaited, so the rest of that window has been sent by then: every message of the
         // window is settled and the confirmed ones are reported before the batch fails.
-        private async Task PublishConfirmWindowsAsync<TEvent>(IChannel channel, IReadOnlyList<TEvent> messages, string destination, string routingKey, JsonSerializerOptions serializerOptions, bool isQueue, Func<TEvent, string>? messageIdSelector, string? correlationId, PublishOptions? options, List<string> messageIds, CancellationToken cancellationToken) where TEvent : class
+        private async Task PublishConfirmWindowsAsync<TEvent>(IChannel channel, IReadOnlyList<TEvent> messages, string destination, string routingKey, JsonSerializerOptions serializerOptions, bool isQueue, Func<TEvent, string>? messageIdSelector, string? correlationId, PublishOptions? options, BatchProgress progress, CancellationToken cancellationToken) where TEvent : class
         {
             var window = new List<(string MessageId, ValueTask Publish)>(Math.Min(messages.Count, ConfirmWindowSize));
 
@@ -534,7 +557,11 @@ namespace EasyRabbitFlow.Services
                 {
                     var messageId = ResolveBatchMessageId(messages, i, messageIdSelector);
 
-                    var publish = PublishToChannelAsync(channel, messages[i], destination, routingKey, serializerOptions, isQueue, messageId, correlationId, options, cancellationToken);
+                    var body = JsonSerializer.SerializeToUtf8Bytes(messages[i], serializerOptions);
+
+                    progress.Submitted.Add(messageId);
+
+                    var publish = PublishToChannelAsync(channel, body, destination, routingKey, isQueue, messageId, correlationId, options, cancellationToken);
 
                     window.Add((messageId, publish));
 
@@ -548,7 +575,13 @@ namespace EasyRabbitFlow.Services
                 if (stop || rejectedBeforeSending != null || window.Count == ConfirmWindowSize || i == messages.Count - 1)
                 {
                     // Messages already sent come before the one that was rejected, so their failure is the first.
-                    var failure = await SettleConfirmWindowAsync(window, messageIds).ConfigureAwait(false) ?? rejectedBeforeSending;
+                    var windowFailure = await SettleConfirmWindowAsync(window, progress.Confirmed).ConfigureAwait(false);
+
+                    var failure = windowFailure ?? rejectedBeforeSending;
+
+                    // Only a batch ended by the message that could not be sent, with every earlier one confirmed,
+                    // failed before sending.
+                    progress.FailedBeforeSend = windowFailure == null && rejectedBeforeSending != null;
 
                     if (failure != null)
                     {
@@ -560,7 +593,7 @@ namespace EasyRabbitFlow.Services
 
         // Awaits every publish of the window, also after one fails, so no confirmation is left unobserved and the
         // result lists every message the broker did confirm. Returns the first failure, if any.
-        private static async Task<Exception?> SettleConfirmWindowAsync(List<(string MessageId, ValueTask Publish)> window, List<string> messageIds)
+        private static async Task<Exception?> SettleConfirmWindowAsync(List<(string MessageId, ValueTask Publish)> window, List<string> confirmed)
         {
             Exception? firstFailure = null;
 
@@ -570,7 +603,7 @@ namespace EasyRabbitFlow.Services
                 {
                     await publish.ConfigureAwait(false);
 
-                    messageIds.Add(messageId);
+                    confirmed.Add(messageId);
                 }
                 catch (Exception ex)
                 {
@@ -608,10 +641,60 @@ namespace EasyRabbitFlow.Services
         }
 
 
-        private async ValueTask PublishToChannelAsync<TEvent>(IChannel channel, TEvent @event, string destination, string routingKey, JsonSerializerOptions serializerOptions, bool isQueue, string? messageId, string? correlationId, PublishOptions? options, CancellationToken cancellationToken = default) where TEvent : class
+        // What a batch has handed to the broker and what the broker has accepted so far.
+        private sealed class BatchProgress
         {
-            var body = JsonSerializer.SerializeToUtf8Bytes(@event, serializerOptions);
+            public BatchProgress(int capacity)
+            {
+                Submitted = new List<string>(capacity);
 
+                Confirmed = new List<string>(capacity);
+            }
+
+            public List<string> Submitted { get; }
+
+            public List<string> Confirmed { get; }
+
+            // True while nothing of the step in progress has reached the broker: connecting, opening the channel,
+            // validating or serializing the next message.
+            public bool FailedBeforeSend { get; set; } = true;
+        }
+
+        // Conservative on purpose: "not sent" only when nothing was handed to the broker. A cancellation or a lost
+        // connection after that point leaves the fate of the message unknown, because the broker may have accepted it.
+        internal static PublishOutcome ClassifyFailure(Exception error, bool handedToBroker)
+        {
+            if (!handedToBroker)
+            {
+                return PublishOutcome.NotSent;
+            }
+
+            if (error is RabbitFlowUnroutableMessageException)
+            {
+                return PublishOutcome.Returned;
+            }
+
+            if (error is PublishException publishError)
+            {
+                return publishError.IsReturn ? PublishOutcome.Returned : PublishOutcome.Rejected;
+            }
+
+            return PublishOutcome.Unknown;
+        }
+
+        // A transaction that was never committed delivered nothing, whatever was published inside it.
+        internal static PublishOutcome ClassifyBatchFailure(Exception error, bool failedBeforeSend, ChannelMode channelMode, bool commitStarted)
+        {
+            if (failedBeforeSend || (channelMode == ChannelMode.Transactional && !commitStarted))
+            {
+                return PublishOutcome.NotSent;
+            }
+
+            return ClassifyFailure(error, handedToBroker: true);
+        }
+
+        private async ValueTask PublishToChannelAsync(IChannel channel, byte[] body, string destination, string routingKey, bool isQueue, string? messageId, string? correlationId, PublishOptions? options, CancellationToken cancellationToken = default)
+        {
             var exchange = isQueue ? "" : destination;
 
             var rk = isQueue ? destination : routingKey;
