@@ -138,7 +138,7 @@ namespace EasyRabbitFlow.Services
 
         public async Task<uint> GetConsumersCountAsync(string queueName, CancellationToken cancellationToken = default)
         {
-            using var connection = await _connectionFactory.CreateConnectionAsync($"state-connection-{Guid.NewGuid():N}");
+            using var connection = await _connectionFactory.CreateConnectionAsync($"state-connection-{Guid.NewGuid():N}", cancellationToken);
 
             using var channel = await connection.CreateChannelAsync(cancellationToken: cancellationToken);
 
@@ -147,7 +147,7 @@ namespace EasyRabbitFlow.Services
 
         public async Task<bool> HasConsumersAsync(string queueName, CancellationToken cancellationToken = default)
         {
-            using var connection = await _connectionFactory.CreateConnectionAsync($"state-connection-{Guid.NewGuid():N}");
+            using var connection = await _connectionFactory.CreateConnectionAsync($"state-connection-{Guid.NewGuid():N}", cancellationToken);
 
             using var channel = await connection.CreateChannelAsync(cancellationToken: cancellationToken);
 

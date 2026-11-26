@@ -102,7 +102,6 @@ cfg.AddConsumer<MyConsumer>("high-volume-queue", c =>
 
 cfg.ConfigurePublisher(pub =>
 {
-    pub.DisposePublisherConnection = false;         // Reuse connection (pooling is ignored when true)
     pub.MaxPooledChannels = 8;                      // Confirm-channels kept open for reuse; raise toward ~32
                                                     // (recommended ceiling, not enforced) for sustained
                                                     // high-concurrency single-message fan-outs

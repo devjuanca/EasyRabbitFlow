@@ -35,6 +35,7 @@ up. Messages are transient, with a JSON body of the stated size. Logging is regi
 | `ConcurrentPublishBenchmarks` | one message out of 1,000 `PublishAsync` calls issued by several publishers at once | 16 and 64 publishers |
 | `BatchPublishBenchmarks` | one `PublishBatchAsync` call (time and allocation are **per batch**) | 10, 100 and 1,000 messages; `Transactional` and `Confirm`; `Mandatory` off and on |
 | `TemporaryRunBenchmarks` | one message out of an `IRabbitFlowTemporary.RunAsync` over 1,000 messages with a handler that does nothing (the run's own connection and queue are included, spread over the 1,000) | body of 200 B and 4 KB; `PrefetchCount` 10 and 100 |
+| `ConcurrentTemporaryRunBenchmarks` | a wave of temporary runs of 10 messages started at the same time, each with its own connection and queue | 16 and 64 runs at once |
 
 A benchmark throws if a publish reports failure, so it never measures the error path by accident.
 
@@ -103,3 +104,7 @@ broker round trips, not by serialization. These figures are the baseline for fur
 - **Serializing into a pooled buffer.** The body is allocated once per message (the 4 KB case allocates about 3.8 KB
   more than the 200 B one, which is the body itself). Pooling it would lower allocation but not the time, which the
   broker round trip dominates, so it was left out.
+- **Closing connections and channels without blocking a thread** (`await using` instead of `using` in temporary runs,
+  the state service, the purger, the reprocessor and the exchange declaration). Measured with
+  `ConcurrentTemporaryRunBenchmarks`: a wave of 16 runs took 52.8 ms ± 3.6 before and 54.8 ms ± 3.7 after, and a wave
+  of 64 took 167.7 ms ± 9.2 before and 168.5 ms ± 11.8 after. No difference, so the change was not kept.

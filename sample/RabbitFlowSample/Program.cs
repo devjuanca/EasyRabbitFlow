@@ -83,7 +83,6 @@ builder.Services.AddRabbitFlow(settings =>
 
     settings.ConfigurePublisher(pub =>
     {
-        pub.DisposePublisherConnection = false;
         pub.PublisherId = "sample-api";
     });
 

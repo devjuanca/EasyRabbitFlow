@@ -932,6 +932,16 @@ namespace EasyRabbitFlow.Services
                     if (inFlight != null)
                     {
                         await inFlight.WaitAsync(ct).ConfigureAwait(false);
+
+                        // A cancelled run makes its handlers finish and hand their permits back, and a waiter that is
+                        // handed a permit at that moment is not told about the cancellation. Checked again here so the
+                        // source is never asked for another element once the run has been cancelled.
+                        if (ct.IsCancellationRequested)
+                        {
+                            inFlight.Release();
+
+                            ct.ThrowIfCancellationRequested();
+                        }
                     }
 
                     pendingMove = enumerator.MoveNextAsync().AsTask();
