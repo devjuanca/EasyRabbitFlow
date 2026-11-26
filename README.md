@@ -17,6 +17,12 @@
 
 ---
 
+## What's New in v8.5
+
+- **Independent settings per consumer registration** — a consumer class registered for several queues now keeps its own retry policy, auto-generate settings and dead-letter reprocessor per queue. Before, those were looked up by consumer class, so the last registration's values (exchange, routing key, queue type, reprocessor) silently applied to every queue of that class. See [One consumer class on several queues](docs/consumers.md#one-consumer-class-on-several-queues).
+- **Explicit interface implementations** — a consumer may implement `HandleAsync` explicitly (`Task IRabbitFlowConsumer<TEvent>.HandleAsync(...)`), and a class with other methods named `HandleAsync` no longer fails to register.
+- **Registration mistakes fail at startup** — `AddConsumer` throws a `RabbitFlowException` that names the problem for a class that implements `IRabbitFlowConsumer<TEvent>` for several event types (the first one used to be picked silently), a value-type event, or `PrefetchCount = 0` (which left the consumer subscribed without processing anything). See [Registration rules](docs/consumers.md#registration-rules).
+
 ## What's New in v8.4
 
 - **Per-message spans in temporary runs (v8.4.1)** — `IRabbitFlowTemporary.RunAsync` now runs each handler inside its own `Consumer` span (`{prefix}-temp-queue process`, error status on handler exceptions, timeouts and cancellations). `RunTemporaryOptions.TracingMode` chooses its relation to the caller's trace: `Child` (default, same trace) or `LinkedRoot` (a new, independently sampled trace per message with a span link to the caller), so a fire-and-forget batch of thousands of items no longer produces a single trace with tens of thousands of spans. With a listener on the `EasyRabbitFlow` source, the handler's own spans now nest under the message span instead of directly under the caller's. Also fixed: a handler that reacts to the per-message `Timeout` by throwing `OperationCanceledException` (rather than `TaskCanceledException`) is now reported at the `Timeout` stage with a `Warning`, not as a `Process` error. See [Tracing](docs/temporary-processing.md#tracing-tracingmode).

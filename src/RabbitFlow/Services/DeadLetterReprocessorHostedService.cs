@@ -61,7 +61,7 @@ namespace EasyRabbitFlow.Services
 
                 if (string.IsNullOrWhiteSpace(settings.QueueName)) continue;
 
-                var reprocessObj = _root.GetService(typeof(DeadLetterReprocessSettings<>).MakeGenericType(marker.ConsumerType));
+                var reprocessObj = settings.DeadLetterReprocessInstance;
 
                 if (reprocessObj == null) continue;
 
@@ -79,7 +79,7 @@ namespace EasyRabbitFlow.Services
 
                 // The parking queue follows the dead-letter queue's type (DeadLetterQueueType, else QueueType, else the
                 // broker default) so parked messages get the same durability guarantees as the DLQ they came from.
-                var autoGenObj = _root.GetService(typeof(AutoGenerateSettings<>).MakeGenericType(marker.ConsumerType));
+                var autoGenObj = settings.AutoGenerateInstance;
 
                 QueueType? parkingQueueType = null;
 

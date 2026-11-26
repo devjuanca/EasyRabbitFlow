@@ -63,6 +63,37 @@ cfg.AddConsumer<EmailConsumer>("email-queue", c =>
 | `UnwrapDeadLetterEnvelopes` | bool | `false` | Defensive safety net: detect a `DeadLetterEnvelope` arriving on the main queue (e.g. from a manual DLQ replay) and process the inner payload. See [Manual DLQ Replay Safety Net](dead-letter.md#manual-dlq-replay-safety-net). |
 | `DisableNameValidation` | bool | `false` | Skip validation of reserved substrings (`deadletter`, `-exchange`, `-routing-key` in the queue name; `deadletter` in any auto-generate `ExchangeName` / `RoutingKey`). See [Reserved Name Substrings](#reserved-name-substrings). Only honored when `AutoGenerate = false`. |
 
+#### Registration rules
+
+`AddConsumer` checks the registration when it is called, so a mistake fails at startup with a `RabbitFlowException` instead of at the first message:
+
+- The consumer class must implement `IRabbitFlowConsumer<TEvent>` for **exactly one** event type. A class that implements it for several is rejected: use one class per event type.
+- `HandleAsync` may be a public method or an **explicit interface implementation** (`Task IRabbitFlowConsumer<OrderEvent>.HandleAsync(...)`); other methods the class names `HandleAsync` are ignored (v8.5.0).
+- The event type must be a reference type (class or record).
+- `PrefetchCount` must be 1 or more.
+
+#### One consumer class on several queues
+
+The same consumer class can be registered for more than one queue. Each registration is independent (v8.5.0): its retry policy, auto-generate settings and dead-letter reprocessor apply to that queue only, and a registration that does not configure one of them gets the defaults — never another queue's values.
+
+```csharp
+cfg.AddConsumer<OrderConsumer>("orders-eu", c =>
+{
+    c.AutoGenerate = true;
+    c.ConfigureAutoGenerate(ag => { ag.ExchangeName = "orders"; ag.RoutingKey = "eu"; ag.QueueType = QueueType.Quorum; });
+    c.ConfigureDeadLetterReprocess(r => r.MaxReprocessAttempts = 5);
+});
+
+cfg.AddConsumer<OrderConsumer>("orders-us", c =>
+{
+    c.AutoGenerate = true;
+    c.ConfigureAutoGenerate(ag => { ag.ExchangeName = "orders"; ag.RoutingKey = "us"; });
+    // no reprocessor here: "orders-us" has none
+});
+```
+
+Before v8.5.0 these nested settings were looked up by consumer class, so the last registration's values applied to every queue of that class.
+
 ### Reserved Name Substrings
 
 When `AutoGenerate = true`, EasyRabbitFlow derives the dead-letter topology by appending fixed substrings to the user-supplied queue name:

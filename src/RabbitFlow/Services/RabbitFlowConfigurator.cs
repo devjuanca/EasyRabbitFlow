@@ -167,27 +167,38 @@ namespace EasyRabbitFlow.Services
         /// <param name="settings">A delegate to configure the <see cref="ConsumerSettings{TConsumer}"/>.</param>
         public void AddConsumer<TConsumer>(string queueName, Action<ConsumerSettings<TConsumer>> settings) where TConsumer : class
         {
+            if (settings is null)
+            {
+                throw new ArgumentNullException(nameof(settings));
+            }
+
+            var consumerType = typeof(TConsumer);
+
+            var consumerInterface = ResolveConsumerInterface(consumerType);
+
+            var eventType = consumerInterface.GetGenericArguments()[0];
+
+            if (eventType.IsValueType)
+            {
+                throw new RabbitFlowException(
+                    $"[RABBIT-FLOW]: Consumer '{consumerType.Name}' handles '{eventType.Name}', which is a value type. " +
+                    "Event contracts must be reference types (class or record).");
+            }
+
             var consumerSettings = new ConsumerSettings<TConsumer>(_services, queueName);
 
             settings.Invoke(consumerSettings);
 
             consumerSettings.Validate();
 
-			_services.AddSingleton(consumerSettings);
+            _services.AddSingleton(consumerSettings);
 
-			var consumerType = typeof(TConsumer);
-			
-            var consumerInterface = consumerType.GetInterfaces().FirstOrDefault(t => t.IsGenericType && t.GetGenericTypeDefinition() == typeof(IRabbitFlowConsumer<>))
-				?? throw new Exception($"Consumer {consumerType.Name} must implement IRabbitFlowConsumer<TEvent>.");
-			
-            var eventType = consumerInterface.GetGenericArguments().First();
-
-            // Get method info once
-            var handleMethod = consumerType.GetMethod(nameof(IRabbitFlowConsumer<object>.HandleAsync))
-                ?? throw new InvalidOperationException($"Method HandleAsync not found in {consumerType.Name}.");
+            // The handler is taken from the interface, not looked up by name on the class: that reaches explicit
+            // interface implementations and is unaffected by other methods the class names HandleAsync.
+            var handleMethod = consumerInterface.GetMethod(nameof(IRabbitFlowConsumer<object>.HandleAsync))!;
 
             // Build a strongly-typed wrapper via expression once.
-            Func<object, object, RabbitFlowMessageContext, CancellationToken, Task> compiledHandleAsync = BuildHandleWrapper(consumerType, eventType, handleMethod);
+            Func<object, object, RabbitFlowMessageContext, CancellationToken, Task> compiledHandleAsync = BuildHandleWrapper(consumerInterface, eventType, handleMethod);
 
             var factory = new ConsumerSettingsFactory
             {
@@ -204,7 +215,33 @@ namespace EasyRabbitFlow.Services
             _services.AddSingleton(typeof(IConsumerSettingsMarker), markerInstance);
         }
 
-        // Builds a compiled delegate that wraps TConsumer.HandleAsync(TEvent, RabbitFlowMessageContext, CancellationToken)
+        // Returns the single IRabbitFlowConsumer<TEvent> a consumer class implements. A class is bound to one queue
+        // and one event type per registration, so none or several is a registration error rather than a choice
+        // the library could make silently.
+        internal static Type ResolveConsumerInterface(Type consumerType)
+        {
+            var consumerInterfaces = consumerType.GetInterfaces()
+                .Where(t => t.IsGenericType && t.GetGenericTypeDefinition() == typeof(IRabbitFlowConsumer<>))
+                .ToArray();
+
+            if (consumerInterfaces.Length == 0)
+            {
+                throw new RabbitFlowException($"[RABBIT-FLOW]: Consumer '{consumerType.Name}' must implement IRabbitFlowConsumer<TEvent>.");
+            }
+
+            if (consumerInterfaces.Length > 1)
+            {
+                var eventTypes = string.Join(", ", consumerInterfaces.Select(t => t.GetGenericArguments()[0].Name));
+
+                throw new RabbitFlowException(
+                    $"[RABBIT-FLOW]: Consumer '{consumerType.Name}' implements IRabbitFlowConsumer<TEvent> for several event types ({eventTypes}). " +
+                    "A consumer class handles exactly one event type; use one class per event type.");
+            }
+
+            return consumerInterfaces[0];
+        }
+
+        // Builds a compiled delegate that wraps IRabbitFlowConsumer<TEvent>.HandleAsync(TEvent, RabbitFlowMessageContext, CancellationToken)
         private static Func<object, object, RabbitFlowMessageContext, CancellationToken, Task> BuildHandleWrapper(
             Type consumerType,
             Type eventType,

@@ -36,6 +36,15 @@ namespace EasyRabbitFlow.Settings
 
         int? MaxBrokerDeliveries { get; set; }
 
+        // The nested settings configured on this registration (null when the matching Configure... method was not
+        // called). They live on the registration, not on the consumer type, so a consumer class registered for
+        // several queues keeps one independent set per queue.
+        object? RetryPolicyInstance { get; }
+
+        object? AutoGenerateInstance { get; }
+
+        object? DeadLetterReprocessInstance { get; }
+
     }
 
     public class ConsumerSettings<TConsumer> : IConsumerSettingsBase where TConsumer : class
@@ -44,33 +53,33 @@ namespace EasyRabbitFlow.Settings
 
         private AutoGenerateSettings<TConsumer>? _autoGenerateSettings;
 
+        private RetryPolicy<TConsumer>? _retryPolicy;
+
+        private DeadLetterReprocessSettings<TConsumer>? _deadLetterReprocessSettings;
+
         /// <summary>
         /// Initializes a new instance of the <see cref="ConsumerSettings{TConsumer}"/> class.
         /// Registers the consumer implementation in the dependency injection container.
         /// </summary>
         /// <param name="services">The service collection to which the consumer is registered.</param>
         /// <param name="queueName">The name of the queue being consumed.</param>
-        /// <exception cref="Exception">Thrown if the consumer does not implement IRabbitFlowConsumer&lt;T&gt;.</exception>
+        /// <exception cref="RabbitFlowException">Thrown if the consumer does not implement IRabbitFlowConsumer&lt;T&gt; for exactly one event type.</exception>
         public ConsumerSettings(IServiceCollection services, string queueName)
         {
             _services = services;
 
             QueueName = queueName;
 
-            var consumerImplementation = typeof(TConsumer);
+            RabbitFlowConfigurator.ResolveConsumerInterface(typeof(TConsumer));
 
-            var consumerAbstraction = consumerImplementation.GetInterfaces()
-                                                            .FirstOrDefault(t => t.IsGenericType && t.GetGenericTypeDefinition() == typeof(IRabbitFlowConsumer<>));
-
-            if (consumerAbstraction != null)
-            {
-                _services.AddTransient<TConsumer>();
-            }
-            else
-            {
-                throw new Exception("Consumer must implement IRabbitFlowConsumer<T>");
-            }
+            _services.AddTransient<TConsumer>();
         }
+
+        object? IConsumerSettingsBase.RetryPolicyInstance => _retryPolicy;
+
+        object? IConsumerSettingsBase.AutoGenerateInstance => _autoGenerateSettings;
+
+        object? IConsumerSettingsBase.DeadLetterReprocessInstance => _deadLetterReprocessSettings;
 
         /// <summary>
         /// Gets or sets a value indicating whether the consumer is enabled or not.
@@ -208,6 +217,8 @@ namespace EasyRabbitFlow.Settings
             settings.Invoke(retryPolicy);
 
             _services.AddSingleton(retryPolicy);
+
+            _retryPolicy = retryPolicy;
         }
 
 
@@ -232,6 +243,15 @@ namespace EasyRabbitFlow.Settings
         // owns the topology and reserved-substring suffixes the framework would append never apply).
         internal void Validate()
         {
+            // The prefetch count is also the number of handlers that may run at once, so zero is not "unlimited"
+            // here: the consumer would subscribe and never process a message.
+            if (PrefetchCount == 0)
+            {
+                throw new RabbitFlowException(
+                    $"[RABBIT-FLOW]: Consumer for queue '{QueueName}' sets PrefetchCount = 0, which would leave it subscribed without ever processing a message. " +
+                    "Use a value of 1 or more.");
+            }
+
             if (_autoGenerateSettings != null)
             {
                 ValidateQueueType(_autoGenerateSettings);
@@ -320,6 +340,8 @@ namespace EasyRabbitFlow.Settings
             settings.Invoke(reprocessSettings);
 
             _services.AddSingleton(reprocessSettings);
+
+            _deadLetterReprocessSettings = reprocessSettings;
         }
     }
 }

@@ -212,7 +212,7 @@ namespace EasyRabbitFlow.Services
 
             _maxBrokerDeliveries = settings.MaxBrokerDeliveries is int max && max > 0 ? max : (int?)null;
 
-            var reprocessObj = root.GetService(typeof(DeadLetterReprocessSettings<>).MakeGenericType(_consumerType));
+            var reprocessObj = settings.DeadLetterReprocessInstance;
 
             var reprocessConfigured = reprocessObj != null
                 && (bool)reprocessObj.GetType().GetProperty(nameof(DeadLetterReprocessSettings<object>.Enabled))!.GetValue(reprocessObj)!;
@@ -231,7 +231,7 @@ namespace EasyRabbitFlow.Services
 
             _extendDeadLetter = effectiveExtend;
 
-            var retryPolicyObj = root.GetService(typeof(RetryPolicy<>).MakeGenericType(_consumerType))
+            var retryPolicyObj = settings.RetryPolicyInstance
                                 ?? Activator.CreateInstance(typeof(RetryPolicy<>).MakeGenericType(_consumerType))!;
 
             var rpType = retryPolicyObj.GetType();
@@ -248,7 +248,7 @@ namespace EasyRabbitFlow.Services
             _rpInterval = (int)rpType.GetProperty(nameof(RetryPolicy<object>.RetryInterval))!.GetValue(retryPolicyObj)!;
 
             _autoGenObj = _autoGenerate
-                ? (root.GetService(typeof(AutoGenerateSettings<>).MakeGenericType(_consumerType))
+                ? (settings.AutoGenerateInstance
                     ?? Activator.CreateInstance(typeof(AutoGenerateSettings<>).MakeGenericType(_consumerType)))
                 : null;
 

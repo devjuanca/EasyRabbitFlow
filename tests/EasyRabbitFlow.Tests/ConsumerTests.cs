@@ -1578,4 +1578,116 @@ public class ConsumerTests
 
         Assert.True(took < TimeSpan.FromSeconds(45), $"StopAsync took {took.TotalSeconds:F1}s; expected the bounded 30s drain, not the handler watchdog.");
     }
+
+    [Fact]
+    public async Task SameConsumerClassOnTwoQueues_DeclaresEachQueueWithItsOwnTopology()
+    {
+        TestConsumer.Reset();
+
+        var suffix = Guid.NewGuid().ToString("N");
+        var queueA = $"test-isolated-a-{suffix}";
+        var queueB = $"test-isolated-b-{suffix}";
+        var exchangeA = $"test-isolated-a-topic-{suffix}";
+        var exchangeB = $"test-isolated-b-topic-{suffix}";
+
+        var sp = _fixture.BuildServiceProviderWithConsumers(settings =>
+        {
+            settings.AddConsumer<TestConsumer>(queueA, cfg =>
+            {
+                cfg.AutoGenerate = true;
+                cfg.ConfigureAutoGenerate(ag =>
+                {
+                    ag.ExchangeName = exchangeA;
+                    ag.RoutingKey = "a";
+                    ag.GenerateDeadletterQueue = false;
+                });
+            });
+
+            settings.AddConsumer<TestConsumer>(queueB, cfg =>
+            {
+                cfg.AutoGenerate = true;
+                cfg.ConfigureAutoGenerate(ag =>
+                {
+                    ag.ExchangeName = exchangeB;
+                    ag.RoutingKey = "b";
+                    ag.GenerateDeadletterQueue = false;
+                });
+            });
+        });
+
+        var hostedService = sp.GetServices<IHostedService>().First();
+        await hostedService.StartAsync(CancellationToken.None);
+        await Task.Delay(500);
+
+        using var conn = await _fixture.CreateDirectConnectionAsync();
+        using var ch = await conn.CreateChannelAsync();
+
+        try
+        {
+            // Each registration declared its own exchange: a passive declare fails with 404 for one that was never created.
+            await ch.ExchangeDeclarePassiveAsync(exchangeA);
+            await ch.ExchangeDeclarePassiveAsync(exchangeB);
+
+            var publisher = sp.GetRequiredService<IRabbitFlowPublisher>();
+            await publisher.PublishAsync(new TestEvent { Id = "to-a", Message = "a" }, exchangeName: exchangeA, routingKey: "a");
+            await publisher.PublishAsync(new TestEvent { Id = "to-b", Message = "b" }, exchangeName: exchangeB, routingKey: "b");
+
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+            while (TestConsumer.ReceivedMessages.Count < 2 && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(100);
+            }
+
+            Assert.Equal(new[] { "to-a", "to-b" }, TestConsumer.ReceivedMessages.Select(m => m.Id).OrderBy(id => id));
+        }
+        finally
+        {
+            await hostedService.StopAsync(CancellationToken.None);
+
+            using var cleanup = await conn.CreateChannelAsync();
+            await cleanup.QueueDeleteAsync(queueA);
+            await cleanup.QueueDeleteAsync(queueB);
+            await cleanup.ExchangeDeleteAsync(exchangeA);
+            await cleanup.ExchangeDeleteAsync(exchangeB);
+        }
+    }
+
+    [Fact]
+    public async Task ExplicitInterfaceConsumer_ReceivesPublishedMessage()
+    {
+        ExplicitInterfaceConsumer.Received.Clear();
+
+        var queueName = $"test-explicit-{Guid.NewGuid():N}";
+
+        var sp = _fixture.BuildServiceProviderWithConsumers(settings =>
+        {
+            settings.AddConsumer<ExplicitInterfaceConsumer>(queueName, cfg =>
+            {
+                cfg.AutoGenerate = true;
+                cfg.ConfigureAutoGenerate(ag =>
+                {
+                    ag.GenerateExchange = false;
+                    ag.GenerateDeadletterQueue = false;
+                    ag.AutoDeleteQueue = true;
+                });
+            });
+        });
+
+        var hostedService = sp.GetServices<IHostedService>().First();
+        await hostedService.StartAsync(CancellationToken.None);
+        await Task.Delay(500);
+
+        var publisher = sp.GetRequiredService<IRabbitFlowPublisher>();
+        await publisher.PublishAsync(new TestEvent { Id = "explicit-1", Message = "hello" }, queueName);
+
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        while (ExplicitInterfaceConsumer.Received.IsEmpty && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(100);
+        }
+
+        await hostedService.StopAsync(CancellationToken.None);
+
+        Assert.Equal("explicit-1", Assert.Single(ExplicitInterfaceConsumer.Received).Id);
+    }
 }
