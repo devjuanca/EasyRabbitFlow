@@ -124,9 +124,9 @@ Use `PublishBatchAsync` to publish multiple messages in a single operation. The 
 - **`Transactional`** (default): Publishes within one AMQP transaction. Failures before commit trigger an attempted rollback. Uses AMQP transactions, **not** publisher confirms: success requires a completed `tx.commit` and, when `Mandatory = true`, no returned messages. Returns detected at commit cannot undo messages already routed.
 - **`Confirm`**: Each message is individually confirmed by the broker — a mid-batch failure does not roll back previous messages.
 
-A `Transactional` batch opens its own dedicated channel. A `Confirm` batch rents a confirm-channel from the same [pool](configuration.md#publisher-options) as single-message publishes (v8.5.0), so it does not pay for opening and closing a channel.
+A `Transactional` batch opens its own dedicated channel. A `Confirm` batch rents a confirm-channel from the same [pool](configuration.md#publisher-options) as single-message publishes (v9.0.0), so it does not pay for opening and closing a channel.
 
-**How a `Confirm` batch waits for confirmations (v8.5.0).** Messages are sent in order in windows of up to 128 and the confirmations of a window are awaited together, instead of one broker round trip per message. In the [benchmarks](../benchmarks/README.md) this makes a `Confirm` batch about as fast as a `Transactional` one. What it means for failures:
+**How a `Confirm` batch waits for confirmations (v9.0.0).** Messages are sent in order in windows of up to 128 and the confirmations of a window are awaited together, instead of one broker round trip per message. In the [benchmarks](../benchmarks/README.md) this makes a `Confirm` batch about as fast as a `Transactional` one. What it means for failures:
 
 - A message that cannot be sent at all — a `null` entry, an empty `MessageId` from the selector, a serialization error — ends the batch at that message: every earlier message is confirmed and listed in `MessageIds`, and nothing after it is sent.
 - A message the **broker refuses** (a nack, for example a full queue with `x-overflow = reject-publish`) is only known when its window is awaited, so the remaining messages of that window have already been sent. The batch fails, later windows are not sent, and `MessageIds` lists exactly the messages the broker confirmed — which may then skip the refused ones.

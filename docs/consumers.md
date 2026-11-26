@@ -54,7 +54,7 @@ cfg.AddConsumer<EmailConsumer>("email-queue", c =>
 | `Enable` | bool | `true` | Whether this consumer is active |
 | `QueueName` | string | *(set in constructor)* | Queue to consume from |
 | `ConsumerId` | string? | `null` | Custom connection ID (falls back to queue name) |
-| `PrefetchCount` | ushort | `1` | How many messages to prefetch. Also the **in-process concurrency limit** — at most this many handlers run at once. A value of `0` (AMQP "unlimited") is treated as `1`, with a `Warning` when the consumer starts: zero processing slots would leave it subscribed without handling anything (v8.5.0; earlier versions let it hang). |
+| `PrefetchCount` | ushort | `1` | How many messages to prefetch. Also the **in-process concurrency limit** — at most this many handlers run at once. A value of `0` (AMQP "unlimited") is treated as `1`, with a `Warning` when the consumer starts: zero processing slots would leave it subscribed without handling anything (v9.0.0; earlier versions let it hang). |
 | `Timeout` | TimeSpan | `30s` | Handler timeout **per attempt** (each in-process retry gets its own); see [Choosing timeouts](#consumer-timeout). Also arms the [stuck-handler watchdog](#consumer-timeout); a non-positive value (e.g. `Timeout.InfiniteTimeSpan`) disables both. |
 | `MaxBrokerDeliveries` | int? | `5` | Give up on a message whose returns the **broker** has already counted this many times (`x-delivery-count`, **quorum queues only**): the handler is not invoked and the message is dead-lettered with its envelope as a permanent failure (`RabbitFlowPoisonMessageException`) — with `ExtendDeadletterMessage = false` it is rejected without requeue and reaches the dead-letter queue raw, with no envelope; the reprocessor **always parks it**, even with `FinalAction = Discard`. Stops a message that keeps coming back from blocking the head of the queue until the broker's `delivery-limit` (20) drops it raw. **What counts depends on the broker:** on RabbitMQ 4.0–4.2 every return (consumer timeout, closed channel or connection, requeue); from **4.3** only failed deliveries (crash, dropped connection) — consumer timeouts, cluster partitions and requeues raise `x-acquired-count` instead, which the guard does not read, so on 4.3+ a message that keeps exceeding the broker's consumer timeout is not caught here (the [stuck-handler watchdog](#consumer-timeout) dead-letters it first, unless `Timeout <= 0`). Applies only to deliveries flagged `redelivered` (a count on a first delivery — publisher-set or left by a manual replay — is ignored), only when the auto-generated dead-letter queue exists, and never with `AutoAckOnError` (that would acknowledge the message unprocessed). No effect on classic queues (no count there). `null` disables. See [Queue types](#queue-types). |
 | `AutoAckOnError` | bool | `false` | Auto-acknowledge on error — the message is **lost**, it never reaches the dead-letter queue |
@@ -68,14 +68,14 @@ cfg.AddConsumer<EmailConsumer>("email-queue", c =>
 `AddConsumer` checks the registration when it is called, so a mistake fails at startup with a `RabbitFlowException` instead of at the first message:
 
 - The consumer class must implement `IRabbitFlowConsumer<TEvent>` for **exactly one** event type. A class that implements it for several is rejected: use one class per event type.
-- `HandleAsync` may be a public method or an **explicit interface implementation** (`Task IRabbitFlowConsumer<OrderEvent>.HandleAsync(...)`); other methods the class names `HandleAsync` are ignored (v8.5.0).
+- `HandleAsync` may be a public method or an **explicit interface implementation** (`Task IRabbitFlowConsumer<OrderEvent>.HandleAsync(...)`); other methods the class names `HandleAsync` are ignored (v9.0.0).
 - The event type must be a reference type (class or record).
 
 `PrefetchCount = 0` is not rejected: the consumer starts with one slot and logs a `Warning`.
 
 #### One consumer class on several queues
 
-The same consumer class can be registered for more than one queue. Each registration is independent (v8.5.0): its retry policy, auto-generate settings and dead-letter reprocessor apply to that queue only, and a registration that does not configure one of them gets the defaults — never another queue's values.
+The same consumer class can be registered for more than one queue. Each registration is independent (v9.0.0): its retry policy, auto-generate settings and dead-letter reprocessor apply to that queue only, and a registration that does not configure one of them gets the defaults — never another queue's values.
 
 ```csharp
 cfg.AddConsumer<OrderConsumer>("orders-eu", c =>
@@ -93,7 +93,7 @@ cfg.AddConsumer<OrderConsumer>("orders-us", c =>
 });
 ```
 
-Before v8.5.0 these nested settings were looked up by consumer class, so the last registration's values applied to every queue of that class.
+Before v9.0.0 these nested settings were looked up by consumer class, so the last registration's values applied to every queue of that class.
 
 ### Reserved Name Substrings
 
@@ -176,12 +176,14 @@ An exchange is declared, and the queue bound to it, when the registration asks f
 | `GenerateExchange = true` | `{queue}-exchange` unless `ExchangeName` is set | `{queue}-routing-key` unless `RoutingKey` is set |
 | `GenerateExchange = false` | none, even with a name set | — |
 
-> **Changed in v8.5.0 (breaking).** Earlier versions declared `{queue}-exchange` and bound it with
+> **Changed in v9.0.0 (breaking).** Earlier versions declared `{queue}-exchange` and bound it with
 > `{queue}-routing-key` for **every** auto-generated consumer unless `GenerateExchange` was set to `false`. If something
 > publishes to that default-named exchange, set `GenerateExchange = true` on the consumer to keep declaring it.
-> Exchanges that already exist on a broker are not removed, so the difference shows on a new broker, vhost or queue: a
-> publish to an exchange that was never declared returns a failed result. See
-> [Breaking Changes (v8.5.0)](../README.md#breaking-changes-v850).
+> Exchanges and bindings that already exist on a broker are not removed, so an existing setup keeps working while that
+> topology stays in place. On a new broker, vhost or queue the exchange is never declared and a publish to it returns a
+> failed result. If an existing queue is deleted and recreated, its binding is not restored: the old exchange accepts
+> the publish and, without `Mandatory = true`, the broker confirms it and delivers it to no queue. See
+> [Breaking Changes (v9.0.0)](../README.md#breaking-changes-v900).
 
 ```csharp
 cfg.AddConsumer<OrderConsumer>("orders-queue", c =>
@@ -226,7 +228,7 @@ cfg.AddConsumer<OrderConsumer>("orders-queue", c =>
 
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
-| `GenerateExchange` | bool | on only if `ExchangeName` or `RoutingKey` is set | Declare an exchange and bind the queue to it. `true` forces it with the default names; `false` suppresses it. See [When an exchange is generated](#when-an-exchange-is-generated) (changed in v8.5.0). |
+| `GenerateExchange` | bool | on only if `ExchangeName` or `RoutingKey` is set | Declare an exchange and bind the queue to it. `true` forces it with the default names; `false` suppresses it. See [When an exchange is generated](#when-an-exchange-is-generated) (changed in v9.0.0). |
 | `GenerateDeadletterQueue` | bool | `true` | Create dead-letter queue and exchange |
 | `ExchangeType` | ExchangeType | `Direct` | `Direct`, `Fanout`, `Topic`, or `Headers` |
 | `ExchangeName` | string? | `null` | Exchange to declare and bind; setting it asks for the exchange. A generated exchange without a name is `{queue}-exchange` |

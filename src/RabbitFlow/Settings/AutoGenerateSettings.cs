@@ -24,7 +24,7 @@ namespace EasyRabbitFlow.Settings
         /// </para>
         /// </summary>
         /// <remarks>
-        /// Changed in v8.5.0: earlier versions generated <c>{queue}-exchange</c> for every auto-generated consumer
+        /// Changed in v9.0.0: earlier versions generated <c>{queue}-exchange</c> for every auto-generated consumer
         /// unless this was set to <c>false</c>.
         /// </remarks>
         public bool GenerateExchange

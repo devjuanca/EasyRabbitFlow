@@ -158,6 +158,85 @@ public class TemporaryTests
     }
 
     [Fact]
+    public async Task RunAsync_HandlerThatFinishesAfterTheRunClosed_IsCountedOnce_InTheProcessedMetric()
+    {
+        var sp = _fixture.BuildServiceProvider();
+        var temporary = sp.GetRequiredService<IRabbitFlowTemporary>();
+        var prefix = $"metric-late-{Guid.NewGuid():N}";
+        var destination = $"{prefix}-temp-queue";
+
+        long succeeded = 0;
+        long failed = 0;
+
+        using var listener = new System.Diagnostics.Metrics.MeterListener();
+
+        listener.InstrumentPublished = (instrument, l) =>
+        {
+            if (instrument.Meter.Name == RabbitFlowDiagnostics.MeterName && instrument.Name == "easyrabbitflow.temporary.messages.processed")
+            {
+                l.EnableMeasurementEvents(instrument);
+            }
+        };
+
+        listener.SetMeasurementEventCallback<long>((_, value, tags, _) =>
+        {
+            string? tagDestination = null;
+            string? tagOutcome = null;
+
+            foreach (var tag in tags)
+            {
+                if (tag.Key == "destination") tagDestination = tag.Value?.ToString();
+                if (tag.Key == "outcome") tagOutcome = tag.Value?.ToString();
+            }
+
+            if (tagDestination != destination)
+            {
+                return;
+            }
+
+            if (tagOutcome == "success") Interlocked.Add(ref succeeded, value);
+            if (tagOutcome == "failure") Interlocked.Add(ref failed, value);
+        });
+
+        listener.Start();
+
+        var started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finished = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using var cancellation = new CancellationTokenSource();
+
+        // The handler ignores its token: it is still running when the cancelled run gives up waiting for it.
+        var run = temporary.RunAsync(
+            new List<TestEvent> { new() { Id = "late" } },
+            async (_, _) =>
+            {
+                started.TrySetResult(true);
+                try { await release.Task; }
+                finally { finished.TrySetResult(true); }
+            },
+            options: new RunTemporaryOptions { QueuePrefixName = prefix },
+            cancellationToken: cancellation.Token);
+
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(20));
+
+        cancellation.Cancel();
+
+        var result = await run.WaitAsync(TimeSpan.FromSeconds(40));
+
+        Assert.Equal(1, result.FailedMessages);
+        Assert.Equal(0, result.SucceededMessages);
+
+        // Only now does the handler end, successfully, after the run reported its message as never processed.
+        release.TrySetResult(true);
+        await finished.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await Task.Delay(500);
+
+        Assert.Equal(1, Interlocked.Read(ref failed));
+        Assert.Equal(0, Interlocked.Read(ref succeeded));
+    }
+
+    [Fact]
     public async Task RunAsync_CompletionCallbackInvoked()
     {
         // Arrange

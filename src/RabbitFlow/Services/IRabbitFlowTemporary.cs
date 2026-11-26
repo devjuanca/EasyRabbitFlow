@@ -485,19 +485,32 @@ namespace EasyRabbitFlow.Services
 
             connection.ConnectionShutdownAsync += OnShutdownAsync;
 
+            // Guards the outcome counters against the close of the run. A handler that ignores cancellation can end
+            // after the run stopped waiting for it and already reported its message as never processed; counting it
+            // again here would report the same message twice.
+            var accounting = new object();
+            var accountingClosed = false;
+
             void CompleteProcessed(bool success)
             {
-                if (success)
+                lock (accounting)
                 {
-                    Interlocked.Increment(ref succeeded);
-                }
-                else
-                {
-                    Interlocked.Increment(ref failed);
+                    if (!accountingClosed)
+                    {
+                        if (success)
+                        {
+                            Interlocked.Increment(ref succeeded);
+                        }
+                        else
+                        {
+                            Interlocked.Increment(ref failed);
+                        }
+
+                        Interlocked.Increment(ref processed);
+                        RabbitFlowDiagnostics.TemporaryProcessedMessages.Add(1, destinationTag, success ? successTag : failureTag);
+                    }
                 }
 
-                Interlocked.Increment(ref processed);
-                RabbitFlowDiagnostics.TemporaryProcessedMessages.Add(1, destinationTag, success ? successTag : failureTag);
                 // Terminal state reached: hand the in-flight permit back so the producer can pull the next element.
                 inFlight?.Release();
                 TryComplete();
@@ -823,14 +836,25 @@ namespace EasyRabbitFlow.Services
                 }
 
                 // Messages that never reached a terminal state (lost connection, run timeout, cancellation)
-                var unaccounted = maxMessages - Volatile.Read(ref processed) - Volatile.Read(ref publishFailed);
+                int unaccounted;
+
+                // From here on the counters are final: a handler that ends later no longer changes them.
+                lock (accounting)
+                {
+                    accountingClosed = true;
+
+                    unaccounted = maxMessages - Volatile.Read(ref processed) - Volatile.Read(ref publishFailed);
+
+                    if (unaccounted > 0)
+                    {
+                        Interlocked.Add(ref failed, unaccounted);
+
+                        RabbitFlowDiagnostics.TemporaryProcessedMessages.Add(unaccounted, destinationTag, failureTag);
+                    }
+                }
 
                 if (unaccounted > 0)
                 {
-                    Interlocked.Add(ref failed, unaccounted);
-
-                    RabbitFlowDiagnostics.TemporaryProcessedMessages.Add(unaccounted, destinationTag, failureTag);
-
                     if (Volatile.Read(ref connectionLost) == 1)
                     {
                         runErrors.Enqueue(TemporaryRunError.FromMessage(TemporaryRunErrorStage.ConnectionLost, $"{unaccounted} message(s) were never processed: the connection or channel was shut down ({shutdownReason ?? "unknown reason"}).", _queue));

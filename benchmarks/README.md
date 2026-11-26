@@ -39,15 +39,20 @@ up. Messages are transient, with a JSON body of the stated size. Logging is regi
 
 A benchmark throws if a publish reports failure, so it never measures the error path by accident.
 
-## Results: v8.4.1 → v8.5.0
+## Results: v8.4.1 → v9.0.0
 
 Environment of both runs: Windows 11, Intel Core Ultra 7 155H (16 cores), .NET 8.0.34, RabbitMQ 4.3 in Docker Desktop
 on the same machine, BenchmarkDotNet 0.15.8, 3 warm-up and 10 measured iterations. "Error" is BenchmarkDotNet's 99.9 %
 confidence half-interval. Differences smaller than the error columns are noise.
 
+The publisher figures were measured against a **classic** queue with **transient** messages on a broker running on the
+same machine. Do not carry them over to quorum queues, persistent messages, a remote broker or a broker under
+pressure: there the broker's share of each round trip is larger, and the gain of the library's changes relative to the
+total is different.
+
 ### Batch publishing (per batch)
 
-| Messages | Mode | Mandatory | v8.4.1 | v8.5.0 | Change | Allocated v8.4.1 → v8.5.0 |
+| Messages | Mode | Mandatory | v8.4.1 | v9.0.0 | Change | Allocated v8.4.1 → v9.0.0 |
 |---:|---|---|---:|---:|---|---|
 | 10 | Confirm | no | 9.63 ms ± 0.41 | 1.08 ms ± 0.05 | **8.9× faster** | 31.6 KB → 17.2 KB |
 | 100 | Confirm | no | 70.4 ms ± 2.1 | 4.37 ms ± 0.44 | **16× faster** | 185.6 KB → 168.3 KB |
@@ -59,7 +64,7 @@ confidence half-interval. Differences smaller than the error columns are noise.
 | 100 | Transactional | no | 6.93 ms ± 1.05 | 6.64 ms ± 0.26 | unchanged | 63.9 KB → 63.8 KB |
 | 1,000 | Transactional | no | 43.2 ms ± 14.1 | 37.2 ms ± 3.5 | unchanged | 845 KB → 845 KB |
 
-What changed in v8.5.0:
+What changed in v9.0.0:
 
 - A `Confirm` batch without `Mandatory` sends its messages in windows of up to 128 and awaits the confirmations of a
   window together, instead of one broker round trip per message. This is where the 9–16× comes from, and it brings a
@@ -71,7 +76,7 @@ What changed in v8.5.0:
 
 ### Single publishing (per message)
 
-| Scenario | v8.4.1 | v8.5.0 | Allocated v8.4.1 → v8.5.0 |
+| Scenario | v8.4.1 | v9.0.0 | Allocated v8.4.1 → v9.0.0 |
 |---|---:|---:|---|
 | One at a time, 200 B | 923 µs ± 120 | 693 µs ± 58 | 2.57 KB → 2.38 KB |
 | One at a time, 200 B, `Mandatory` | 892 µs ± 190 | 688 µs ± 52 | 2.57 KB → 2.38 KB |
@@ -87,7 +92,7 @@ Debug logging is off.
 
 ### Temporary runs (per message)
 
-| Body | PrefetchCount | v8.4.1 | v8.5.0 | Allocated v8.4.1 → v8.5.0 |
+| Body | PrefetchCount | v8.4.1 | v9.0.0 | Allocated v8.4.1 → v9.0.0 |
 |---|---:|---:|---:|---|
 | 200 B | 10 | 144 µs ± 14 | 178 µs ± 34 | 2.87 KB → 2.33 KB (−19 %) |
 | 200 B | 100 | 72 µs ± 8 | 78 µs ± 10 | 3.35 KB → 2.76 KB (−18 %) |

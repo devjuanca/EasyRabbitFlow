@@ -13,9 +13,9 @@ builder.Services.AddRabbitFlow(cfg =>
 });
 ```
 
-Configuration mistakes are reported with a `RabbitFlowException` that names the problem (v8.5.0):
+Configuration mistakes are reported with a `RabbitFlowException` that names the problem (v9.0.0):
 
-- **`ConfigureHost`, `ConfigureJsonSerializerOptions` and `ConfigurePublisher` are called once each.** A second call — in the same `AddRabbitFlow` or in another one on the same service collection — is rejected at registration. Before v8.5.0 a second `ConfigureHost` or `ConfigurePublisher` silently replaced the first one's values, and a second `ConfigureJsonSerializerOptions` was silently ignored. Set every value in a single call.
+- **`ConfigureHost`, `ConfigureJsonSerializerOptions` and `ConfigurePublisher` are called once each.** A second call — in the same `AddRabbitFlow` or in another one on the same service collection — is rejected at registration. Before v9.0.0 a second `ConfigureHost` or `ConfigurePublisher` silently replaced the first one's values, and a second `ConfigureJsonSerializerOptions` was silently ignored. Set every value in a single call.
 - **A missing `ConfigureHost` says so.** Without it (and without a `ConnectionFactory` registered by the application), the first use of the publisher, the consumers, the state service or a temporary run fails with "No RabbitMQ host is configured" instead of an unresolved-dependency error.
 - Consumer registrations are validated too: see [Registration rules](consumers.md#registration-rules).
 
@@ -61,7 +61,7 @@ cfg.ConfigureJsonSerializerOptions(json =>
 
 If not configured, EasyRabbitFlow falls back to `JsonSerializerOptions.Web` — i.e. camelCase property naming with case-insensitive deserialization, the same defaults ASP.NET Core uses for JSON. Override via `ConfigureJsonSerializerOptions` if you need a different policy.
 
-> **Important:** the delegate receives a **fresh, empty `JsonSerializerOptions`**, not a copy of `Web`. Calling `ConfigureJsonSerializerOptions` replaces the policy entirely — if you only set, say, `DefaultIgnoreCondition`, you silently lose camelCase naming and case-insensitive matching. Configure the full policy you want (as in the example above). Call it once: a second call throws a `RabbitFlowException` (v8.5.0).
+> **Important:** the delegate receives a **fresh, empty `JsonSerializerOptions`**, not a copy of `Web`. Calling `ConfigureJsonSerializerOptions` replaces the policy entirely — if you only set, say, `DefaultIgnoreCondition`, you silently lose camelCase naming and case-insensitive matching. Configure the full policy you want (as in the example above). Call it once: a second call throws a `RabbitFlowException` (v9.0.0).
 
 ### Publisher Options
 
@@ -76,7 +76,7 @@ cfg.ConfigurePublisher(pub =>
 
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
-| `DisposePublisherConnection` | bool | `false` | **Deprecated (v8.5.0), leave at `false`.** Closes the connection after every publish. The publisher has one connection, so a publish that finishes closes it under any publish still in flight: with overlapping publishes a large share fail with `AlreadyClosedException`. Every publish also pays for a full connection handshake and no channel is pooled. The default long-lived connection is re-created automatically if it drops. Will be removed in the next major version. |
+| `DisposePublisherConnection` | bool | `false` | **Deprecated (v9.0.0), leave at `false`.** Closes the connection after every publish. The publisher has one connection, so a publish that finishes closes it under any publish still in flight: with overlapping publishes a large share fail with `AlreadyClosedException`. Every publish also pays for a full connection handshake and no channel is pooled. The default long-lived connection is re-created automatically if it drops. Will be removed in the next major version. |
 | `PublisherId` | string | `""` | Label appended to the publisher connection name in the management UI |
 | `MaxPooledChannels` | int | `8` | Confirm-channels kept open for reuse by single-message publishes and `Confirm` batches. A reuse cap, not a concurrency limit: publishes beyond it open a channel on demand and dispose it on return. Size it to the expected number of concurrent single-message publishes. Ignored when `DisposePublisherConnection` is `true`. |
 
@@ -86,7 +86,7 @@ publishes). If your service performs sustained high-concurrency fan-outs of *sin
 32 is a good ceiling: all pooled channels share one connection, so far larger values add contention instead of
 throughput. The pool grows on demand up to the cap, so a higher value costs nothing until bursts actually
 occur; after a burst, up to that many idle channels stay open on the publisher connection. A `Confirm`
-batch rents one channel from this pool for the whole batch (v8.5.0), so size the cap to the batches and single
+batch rents one channel from this pool for the whole batch (v9.0.0), so size the cap to the batches and single
 publishes in flight together; a `Transactional` batch always opens its own dedicated channel and never uses
 the pool.
 

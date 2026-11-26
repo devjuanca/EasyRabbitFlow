@@ -17,9 +17,9 @@
 
 ---
 
-## What's New in v8.5
+## What's New in v9.0
 
-> v8.5.0 changes some behaviors. See [Breaking Changes (v8.5.0)](#breaking-changes-v850) before upgrading.
+> v9.0.0 changes some behaviors. See [Breaking Changes (v9.0.0)](#breaking-changes-v900) before upgrading.
 
 - **Breaking: an exchange is generated only when asked for** — with `AutoGenerate = true` a consumer no longer gets a `{queue}-exchange` of its own by default; the queue is reached by name through the broker's default exchange. Setting `ExchangeName`, `RoutingKey` or `GenerateExchange = true` declares the exchange as before. See [When an exchange is generated](docs/consumers.md#when-an-exchange-is-generated).
 - **`DisposePublisherConnection` is deprecated** — closing the connection after every publish is not safe when publishes overlap (a publish that finishes closes the connection the others are using) and gives up connection and channel reuse. It still works and is marked `[Obsolete]`; leave it at `false`. Fixed along the way: with that option a publish whose token was cancelled threw instead of returning a failed result, and `IRabbitFlowState.GetConsumersCountAsync` / `HasConsumersAsync` now honour their cancellation token while connecting.
@@ -277,17 +277,22 @@ That's it — **four steps** from zero to a working publish/consume pipeline.
 
 ---
 
-<a id="breaking-changes-v850"></a>
+<a id="breaking-changes-v900"></a>
 
-## ⚠️ Breaking Changes (v8.5.0)
+## ⚠️ Breaking Changes (v9.0.0)
 
-No public type or method signature changes in v8.5.0: code that compiled against v8.4 still compiles. These are changes in **behavior**.
+No public type or method signature changes in v9.0.0: code that compiled against v8.4 still compiles. These are changes in **behavior**, and the first one is the reason for the major version.
+
+Nothing was removed either: the members marked `[Obsolete]` (`ConfigureRetryPolicy`, `DisposePublisherConnection`) are still present and still work in v9.0.0.
 
 **An exchange is generated only when the consumer asks for one**
 
-With `AutoGenerate = true`, earlier versions declared `{queue}-exchange` and bound the queue to it with `{queue}-routing-key` for every consumer, unless `GenerateExchange` was set to `false`. From v8.5.0 an exchange is declared only when the registration sets `ExchangeName`, `RoutingKey` or `GenerateExchange = true`. A consumer that sets none of them gets its queue and its dead-letter topology, and is reached by publishing to the queue by name.
+With `AutoGenerate = true`, earlier versions declared `{queue}-exchange` and bound the queue to it with `{queue}-routing-key` for every consumer, unless `GenerateExchange` was set to `false`. From v9.0.0 an exchange is declared only when the registration sets `ExchangeName`, `RoutingKey` or `GenerateExchange = true`. A consumer that sets none of them gets its queue and its dead-letter topology, and is reached by publishing to the queue by name.
 
-Exchanges already declared on a broker are never removed, so nothing changes on an existing broker. The difference shows on a **new** broker, vhost or queue: the default-named exchange is no longer there, and a publish to it returns a failed `PublishResult`.
+Exchanges and bindings already declared on a broker are never removed, so an existing setup keeps working for as long as that topology stays in place. The difference shows when it has to be built again:
+
+- On a **new** broker or vhost, or for a **new** queue, the default-named exchange is never declared. A publish to it returns a failed `PublishResult`.
+- When an **existing queue is deleted and recreated** (by hand, or an auto-delete queue that comes back), its bindings are gone and the library no longer restores the default one. The old exchange is still there, so a publish to it is accepted and, without `Mandatory = true`, **confirmed by the broker and delivered to no queue** — a silent loss, not a failed result.
 
 **Migration:** if anything publishes to a `{queue}-exchange` you never named, add `ag.GenerateExchange = true` to that consumer's `ConfigureAutoGenerate(...)`. Consumers that set `ExchangeName` or `RoutingKey`, and publishers that publish to a queue by name, need no change. See [When an exchange is generated](docs/consumers.md#when-an-exchange-is-generated).
 

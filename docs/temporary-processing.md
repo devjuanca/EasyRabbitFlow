@@ -565,7 +565,7 @@ Notes:
   real queue name, the same value as `TemporaryRunResult.QueueName`).
 
 > **Metrics:** temporary runs don't count toward the publish and consume instruments of the
-> [`EasyRabbitFlow` metrics](observability.md#metrics). They have one counter of their own (v8.5.0),
+> [`EasyRabbitFlow` metrics](observability.md#metrics). They have one counter of their own (v9.0.0),
 > `easyrabbitflow.temporary.messages.processed`, tagged with the stable `{prefix}-temp-queue` destination and an
 > `outcome` of `success` or `failure`; over a run it adds up to `SucceededMessages` and `FailedMessages`. The
 > `TemporaryRunResult` counters, and the duration and status of each message span, remain the detailed view.
