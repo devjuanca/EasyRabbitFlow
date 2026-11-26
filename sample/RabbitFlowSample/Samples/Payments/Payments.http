@@ -10,7 +10,7 @@ Content-Type: application/json
   "shouldFail": false
 }
 
-### Forced failure — dead-lettered after retries; copied to payments-queue-deadletter, payments-audit, payments-alerts
+### Forced failure — dead-lettered on the first failure (no retries configured); copied to payments-queue-deadletter, payments-audit, payments-alerts
 POST {{host}}/payments
 Content-Type: application/json
 

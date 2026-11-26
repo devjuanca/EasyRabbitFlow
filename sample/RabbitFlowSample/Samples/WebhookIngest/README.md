@@ -7,7 +7,7 @@ no end. The sample feeds those events into a single long-lived
 `RunTemporaryOptions.MaxInFlightMessages`.
 
 ```
-HTTP request ──WriteAsync──▶ bounded Channel(64) ──ReadAllAsync──▶ RunAsync (MaxInFlightMessages = 16)
+HTTP request ──WriteAsync──▶ bounded Channel(64) ──ReadAsync──▶ RunAsync (MaxInFlightMessages = 16)
                                                                       └─▶ webhook-ingest-temp-queue-{guid} ──▶ 4 handlers
 ```
 

@@ -27,7 +27,7 @@ dotnet run --project sample/RabbitFlowSample.AppHost
 The Aspire AppHost starts a RabbitMQ container (management plugin included), launches the sample API wired to it, and prints the **dashboard URL** in the console. From the dashboard:
 
 - **Resources** — RabbitMQ (with its management UI link) and the sample API (with its Swagger link).
-- **Traces** — fire any endpoint from Swagger (e.g. `POST /orders`) and watch the HTTP request span flow into the `publish` span and then into each queue's `process` span, stitched by the W3C trace context traveling in AMQP headers.
+- **Traces** — fire any endpoint from Swagger (e.g. `POST /orders/{region}/{status}`) and watch the HTTP request span flow into the `publish` span and then into each queue's `process` span, stitched by the W3C trace context traveling in AMQP headers.
 - **Metrics** — select the `rabbitflow-sample` resource and browse the `easyrabbitflow.*` instruments (publish/consume counters, processing-duration histogram).
 
 The AppHost injects the RabbitMQ connection string and the OTLP endpoint automatically — no configuration needed.

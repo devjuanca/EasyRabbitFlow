@@ -487,7 +487,7 @@ and rely on `onCompleted` / `onCompletedAsync` for background bookkeeping.
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `PrefetchCount` | ushort | `1` | Parallel message processing. Must be > 0 (`0` throws `ArgumentOutOfRangeException`) |
-| `Timeout` | TimeSpan? | `null` | Per-message timeout. Must be positive when set |
+| `Timeout` | TimeSpan? | `null` | Per-message timeout. Must not be negative when set |
 | `RunTimeout` | TimeSpan? | `null` | Whole-run timeout: cancels in-progress handlers, reports pending messages as failed, and returns the partial result. It also bounds the setup (connection, queue declaration, consumer registration) and, for asynchronous sources, the wait for the next element. Must be positive when set |
 | `MaxInFlightMessages` | int? | `null` | Asynchronous sources only: maximum elements pulled from the source that have not reached a terminal state; the run stops pulling until a handler finishes. Must be > 0 and ≥ `PrefetchCount`. Ignored by the collection overloads. See [Backpressure](#backpressure-maxinflightmessages) |
 | `OnProgress` | `Func<TemporaryRunProgress, CancellationToken, Task>?` | `null` | Periodic progress snapshot while the run is in progress, for monitoring from outside. See [Progress Reporting](#progress-reporting-onprogress) |

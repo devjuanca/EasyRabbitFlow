@@ -70,5 +70,7 @@ await purger.PurgeMessagesAsync("orders-queue");
 await purger.PurgeMessagesAsync(new[] { "orders-queue", "emails-queue", "notifications-queue" });
 ```
 
-Purging a queue that does not exist fails — errors are wrapped in an `InvalidOperationException` naming the
-queue. The multi-queue overload deduplicates names and skips empty entries before purging.
+Purging a queue that does not exist fails — broker errors are wrapped in an `InvalidOperationException` with the
+original error as its inner exception. The single-queue overload names the queue in the message; the multi-queue
+overload reports "Failed to purge one or more queues." A blank queue name throws `ArgumentException`. The multi-queue
+overload deduplicates names and skips empty entries before purging.

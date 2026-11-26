@@ -18,7 +18,7 @@ Illustrates **`DeadLetterReplicas`**: extra queues bound to a consumer's auto-ge
                         ┌────────────────────┐
                         │  payments-queue    │
                         └────────┬───────────┘
-                                 │ (on failure, after retries)
+                                 │ (on failure)
                 ┌────────────────▼─────────────────────┐
                 │  payments-queue-deadletter-exchange  │
                 └─────┬──────────────┬──────────┬──────┘
@@ -46,7 +46,8 @@ reproduced by hand:
    DeliveryCount=1` (the handler logs both; the library's log scope adds the message id).
 3. Drop the connection once more. The third delivery arrives with `DeliveryCount=2`: the library logs a warning,
    does **not** run the handler, and dead-letters the envelope (`RabbitFlowPoisonMessageException`) to the DLQ and
-   both replicas; the reprocessor will park it, never discard it.
+   both replicas, where it stays: this sample enables no reprocessor (with one, a poison message is parked, never
+   discarded).
 
 On a classic queue there is no count, so the guard never fires: the payment would simply be processed again.
 

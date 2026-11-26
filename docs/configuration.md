@@ -61,7 +61,7 @@ cfg.ConfigureJsonSerializerOptions(json =>
 
 If not configured, EasyRabbitFlow falls back to `JsonSerializerOptions.Web` — i.e. camelCase property naming with case-insensitive deserialization, the same defaults ASP.NET Core uses for JSON. Override via `ConfigureJsonSerializerOptions` if you need a different policy.
 
-> **Important:** the delegate receives a **fresh, empty `JsonSerializerOptions`**, not a copy of `Web`. Calling `ConfigureJsonSerializerOptions` replaces the policy entirely — if you only set, say, `DefaultIgnoreCondition`, you silently lose camelCase naming and case-insensitive matching. Configure the full policy you want (as in the example above). Only the first call is honored; subsequent calls are ignored.
+> **Important:** the delegate receives a **fresh, empty `JsonSerializerOptions`**, not a copy of `Web`. Calling `ConfigureJsonSerializerOptions` replaces the policy entirely — if you only set, say, `DefaultIgnoreCondition`, you silently lose camelCase naming and case-insensitive matching. Configure the full policy you want (as in the example above). Call it once: a second call throws a `RabbitFlowException` (v8.5.0).
 
 ### Publisher Options
 

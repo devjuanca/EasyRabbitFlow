@@ -7,7 +7,7 @@ namespace RabbitFlowSample.Samples.WebhookIngest;
 
 // Owns the infinite source and the long-lived temporary run.
 //
-//   HTTP request ──WriteAsync──▶ bounded Channel(64) ──ReadAllAsync──▶ IRabbitFlowTemporary.RunAsync
+//   HTTP request ──WriteAsync──▶ bounded Channel(64) ──ReadAsync──▶ IRabbitFlowTemporary.RunAsync
 //                                                                        │  MaxInFlightMessages = 16
 //                                                                        └─▶ temporary queue ──▶ 4 handlers
 //

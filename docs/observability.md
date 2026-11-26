@@ -19,7 +19,7 @@ EasyRabbitFlow propagates the **W3C trace context** (`traceparent` / `tracestate
 
 What you get:
 
-- **`{destination} publish`** (`Producer` span) per `PublishAsync` / `PublishBatchAsync`, tagged with `messaging.system=rabbitmq`, destination, routing key, `messaging.message.id`, and `messaging.message.conversation_id` (the correlation id). Failed publishes set error status.
+- **`{destination} publish`** (`Producer` span) per `PublishAsync` / `PublishBatchAsync`, tagged with `messaging.system=rabbitmq`, destination, routing key, `messaging.message.id` (single publishes) or `messaging.batch.message_count` (batches), and `messaging.message.conversation_id` (the correlation id). Failed publishes set error status.
 - **`{queue} process`** (`Consumer` span) per delivered message, parented to the publisher's remote context extracted from the `traceparent` header. Your handler runs inside this span, so any spans you create (HTTP calls, DB queries) nest under it. Exhausted retries set error status.
 - **`{prefix}-temp-queue process`** (`Consumer` span) per message of a [temporary run](temporary-processing.md#tracing-tracingmode) (v8.4.1). `RunTemporaryOptions.TracingMode` chooses between a child of the span that called `RunAsync` (`Child`, default) and a new trace per message linked to it (`LinkedRoot`, for large or fire-and-forget batches). Handler exceptions, timeouts and cancellations set error status. `LinkedRoot` detaches the handler from the caller's ambient activity whether or not this source is registered, so it needs `AddSource(RabbitFlowDiagnostics.ActivitySourceName)` as above: without it there is no message span and no link, and each instrumented call made by the handler starts an unrelated trace.
 
@@ -46,8 +46,8 @@ so a log platform can filter on the prefix and facet on the fields. Levels:
 
 | Level | What |
 |---|---|
-| `Error` | A delivery that is dead-lettered (handler exception after the last attempt, deserialization failure, abandoned handler), a dead-letter envelope that could not be written or that stays unroutable after the dead-letter topology was re-declared (the message goes back to the queue), a failed re-declare of that topology, a recovery that keeps failing (third attempt onwards), a temporary-run handler that throws, broker callback exceptions |
-| `Warning` | A retried attempt (transient failure or cooperative timeout), a poison message given up on, a broker-initiated consumer cancel, channel/connection shutdown, the first recovery attempts, a dead-letter envelope returned by the broker as unroutable (before the re-declare), a shutdown that could not get hold of a running recovery in time, topology adopted with different arguments, per-message timeouts and cancellations inside a temporary run |
+| `Error` | A delivery that is dead-lettered (handler exception after the last attempt, deserialization failure, abandoned handler), a dead-letter envelope that could not be written or that stays unroutable after the dead-letter topology was re-declared (the message goes back to the queue), a failed re-declare of that topology, a recovery that keeps failing (third attempt onwards), a temporary-run handler that throws, connection callback exceptions |
+| `Warning` | A retried attempt (transient failure or cooperative timeout), a poison message given up on, a broker-initiated consumer cancel, channel/connection shutdown, channel callback exceptions, the first recovery attempts, a dead-letter envelope returned by the broker as unroutable (before the re-declare), a shutdown that could not get hold of a running recovery in time, topology adopted with different arguments, per-message timeouts and cancellations inside a temporary run |
 | `Information` | Startup facts (reprocessor enabled, parking queue created), a successful recovery, reprocessor cycle summaries |
 | `Debug` | Each publish, reprocessor details |
 
@@ -55,8 +55,10 @@ so a log platform can filter on the prefix and facet on the fields. Levels:
 `DeliveryTag` (v8.4.0). Logging providers that render scopes (Serilog with `IncludeScopes`, the Datadog and OpenTelemetry
 log enrichers, the console logger with `IncludeScopes = true`) attach those fields to **the handler's own log lines** as well
 as the library's, so a handler's `logger.LogWarning("payment declined")` can be tied back to its queue and message without
-a tracer. The terminal failure line names the reason (`handler_error`, `timeout`, `abandoned`, `poison`, `deserialize`),
-the attempt count, `Redelivered`, `DeliveryCount` and `ReprocessAttempts`, and carries the exception.
+a tracer. The terminal failure line names the reason (`handler_error`, `timeout`, `abandoned`),
+the attempt count, `Redelivered`, `DeliveryCount` and `ReprocessAttempts`, and carries the exception. A message that
+cannot be deserialized and a poison message have their own line (`Error` and `Warning` respectively), written
+before any handler attempt.
 
 ### Metrics
 
