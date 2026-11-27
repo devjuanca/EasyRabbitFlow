@@ -193,13 +193,13 @@ namespace EasyRabbitFlow.Services
 
         private readonly JsonSerializerOptions _jsonOptions;
 
-        public RabbitFlowTemporary(ConnectionFactory connectionFactory, ILogger<RabbitFlowTemporary> logger, [FromKeyedServices("RabbitFlowJsonSerializer")] JsonSerializerOptions? jsonOptions = null)
+        public RabbitFlowTemporary(ConnectionFactory connectionFactory, ILogger<RabbitFlowTemporary> logger, [FromKeyedServices(RabbitFlowJson.ServiceKey)] JsonSerializerOptions? jsonOptions = null)
         {
             _connectionFactory = connectionFactory;
 
             _logger = logger;
 
-            _jsonOptions = jsonOptions ?? JsonSerializerOptions.Web;
+            _jsonOptions = jsonOptions ?? RabbitFlowJson.Default;
         }
 
         public Task<TemporaryRunResult> RunAsync<T>(

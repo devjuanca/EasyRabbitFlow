@@ -28,8 +28,8 @@ public class ConfigurationValidationTests
 
         var ex = Assert.Throws<RabbitFlowException>(() => services.AddRabbitFlow(cfg =>
         {
-            cfg.ConfigureJsonSerializerOptions(o => o.WriteIndented = true);
-            cfg.ConfigureJsonSerializerOptions(o => o.WriteIndented = false);
+            cfg.ConfigureJsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web, o => o.WriteIndented = true);
+            cfg.ConfigureJsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web, o => o.WriteIndented = false);
         }));
 
         Assert.Contains("ConfigureJsonSerializerOptions", ex.Message);
@@ -69,7 +69,7 @@ public class ConfigurationValidationTests
         services.AddRabbitFlow(cfg =>
         {
             cfg.ConfigureHost(h => h.Host = "broker");
-            cfg.ConfigureJsonSerializerOptions(o => o.WriteIndented = true);
+            cfg.ConfigureJsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web, o => o.WriteIndented = true);
             cfg.ConfigurePublisher(p => p.MaxPooledChannels = 4);
         });
 
@@ -84,7 +84,9 @@ public class ConfigurationValidationTests
         var configurator = new RabbitFlowConfigurator(new ServiceCollection());
 
         Assert.Throws<ArgumentNullException>(() => configurator.ConfigureHost(null!));
-        Assert.Throws<ArgumentNullException>(() => configurator.ConfigureJsonSerializerOptions(null!));
+#pragma warning disable CS0618 // The delegate-only form is deprecated but still supported.
+        Assert.Throws<ArgumentNullException>(() => configurator.ConfigureJsonSerializerOptions((Action<System.Text.Json.JsonSerializerOptions>)null!));
+#pragma warning restore CS0618
     }
 
     [Fact]
@@ -127,5 +129,96 @@ public class ConfigurationValidationTests
 
         Assert.Same(own, sp.GetRequiredService<ConnectionFactory>());
         Assert.NotNull(sp.GetRequiredService<IRabbitFlowPublisher>());
+    }
+
+    private static System.Text.Json.JsonSerializerOptions RegisteredJsonOptions(ServiceCollection services)
+    {
+        using var sp = services.BuildServiceProvider();
+
+        return sp.GetRequiredKeyedService<System.Text.Json.JsonSerializerOptions>("RabbitFlowJsonSerializer");
+    }
+
+    [Fact]
+    public void ConfigureJsonSerializerOptions_FromWebDefaults_KeepsWhatTheDelegateDoesNotTouch()
+    {
+        var services = new ServiceCollection();
+
+        services.AddRabbitFlow(cfg => cfg.ConfigureJsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web, o =>
+            o.DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull));
+
+        var options = RegisteredJsonOptions(services);
+
+        Assert.Equal(System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull, options.DefaultIgnoreCondition);
+        Assert.Same(System.Text.Json.JsonNamingPolicy.CamelCase, options.PropertyNamingPolicy);
+        Assert.True(options.PropertyNameCaseInsensitive);
+        Assert.Equal(System.Text.Json.Serialization.JsonNumberHandling.AllowReadingFromString, options.NumberHandling);
+    }
+
+    [Fact]
+    public void ConfigureJsonSerializerOptions_FromGeneralDefaults_IsPlainSystemTextJson()
+    {
+        var services = new ServiceCollection();
+
+        services.AddRabbitFlow(cfg => cfg.ConfigureJsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.General, o => o.WriteIndented = true));
+
+        var options = RegisteredJsonOptions(services);
+
+        Assert.True(options.WriteIndented);
+        Assert.Null(options.PropertyNamingPolicy);
+        Assert.False(options.PropertyNameCaseInsensitive);
+    }
+
+    [Fact]
+    public void ConfigureJsonSerializerOptions_ObsoleteDelegate_StillStartsFromEmptyOptions()
+    {
+        // Unchanged on purpose: applications that rely on it keep the exact format of their messages.
+        var services = new ServiceCollection();
+
+#pragma warning disable CS0618 // The delegate-only form is deprecated but still supported.
+        services.AddRabbitFlow(cfg => cfg.ConfigureJsonSerializerOptions(o => o.PropertyNameCaseInsensitive = true));
+#pragma warning restore CS0618
+
+        var options = RegisteredJsonOptions(services);
+
+        Assert.True(options.PropertyNameCaseInsensitive);
+        Assert.Null(options.PropertyNamingPolicy);
+        Assert.Equal(System.Text.Json.Serialization.JsonNumberHandling.Strict, options.NumberHandling);
+    }
+
+    [Fact]
+    public void ConfigureJsonSerializerOptions_Instance_IsUsedExactlyAsGiven()
+    {
+        var services = new ServiceCollection();
+
+        services.AddRabbitFlow(cfg => cfg.ConfigureJsonSerializerOptions(System.Text.Json.JsonSerializerOptions.Default));
+
+        var options = RegisteredJsonOptions(services);
+
+        Assert.Same(System.Text.Json.JsonSerializerOptions.Default, options);
+        Assert.Null(options.PropertyNamingPolicy);
+        Assert.False(options.PropertyNameCaseInsensitive);
+    }
+
+    [Fact]
+    public void ConfigureJsonSerializerOptions_EveryForm_CountsAsTheSameSetting()
+    {
+        var ex = Assert.Throws<RabbitFlowException>(() => new ServiceCollection().AddRabbitFlow(cfg =>
+        {
+            cfg.ConfigureJsonSerializerOptions(new System.Text.Json.JsonSerializerOptions());
+            cfg.ConfigureJsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web, o => o.WriteIndented = true);
+        }));
+
+        Assert.Contains("ConfigureJsonSerializerOptions", ex.Message);
+
+        var configurator = new RabbitFlowConfigurator(new ServiceCollection());
+
+        Assert.Throws<ArgumentNullException>(() => configurator.ConfigureJsonSerializerOptions((System.Text.Json.JsonSerializerOptions)null!));
+        Assert.Throws<ArgumentNullException>(() => configurator.ConfigureJsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web, null!));
+    }
+
+    [Fact]
+    public void WithoutConfigureJsonSerializerOptions_TheDefaultIsTheWebOptions()
+    {
+        Assert.Same(System.Text.Json.JsonSerializerOptions.Web, EasyRabbitFlow.Settings.RabbitFlowJson.Default);
     }
 }

@@ -193,11 +193,11 @@ namespace EasyRabbitFlow.Services
         private static readonly CreateChannelOptions PlainChannelOptions =
             new CreateChannelOptions(publisherConfirmationsEnabled: false, publisherConfirmationTrackingEnabled: false);
 
-        public RabbitFlowPublisher(ConnectionFactory connectionFactory, ILogger<RabbitFlowPublisher> logger, PublisherConnectionOptions? publisherOptions = null, [FromKeyedServices("RabbitFlowJsonSerializer")] JsonSerializerOptions? jsonOptions = null)
+        public RabbitFlowPublisher(ConnectionFactory connectionFactory, ILogger<RabbitFlowPublisher> logger, PublisherConnectionOptions? publisherOptions = null, [FromKeyedServices(RabbitFlowJson.ServiceKey)] JsonSerializerOptions? jsonOptions = null)
         {
             this.connectionFactory = connectionFactory;
             this.logger = logger;
-            this.jsonOptions = jsonOptions ?? JsonSerializerOptions.Web;
+            this.jsonOptions = jsonOptions ?? RabbitFlowJson.Default;
             this.publisherOptions = publisherOptions ?? new PublisherConnectionOptions();
             this.maxPooledChannels = Math.Max(1, this.publisherOptions.MaxPooledChannels);
         }

@@ -46,10 +46,7 @@ namespace EasyRabbitFlow.Services
 
             var connectionFactory = _root.GetRequiredService<ConnectionFactory>();
 
-            var serializerOptions = _root.GetKeyedService<JsonSerializerOptions>("RabbitFlowJsonSerializer") ?? new JsonSerializerOptions
-            {
-                PropertyNamingPolicy = JsonNamingPolicy.CamelCase
-            };
+            var serializerOptions = _root.GetKeyedService<JsonSerializerOptions>(RabbitFlowJson.ServiceKey) ?? RabbitFlowJson.Default;
 
             foreach (var marker in markers)
             {

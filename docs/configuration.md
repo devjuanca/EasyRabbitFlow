@@ -48,20 +48,41 @@ cfg.ConfigureHost(host =>
 
 ### JSON Serialization
 
-Optionally customize how messages are serialized/deserialized:
+By default EasyRabbitFlow serializes and deserializes messages with `JsonSerializerOptions.Web`: camelCase property
+names, case-insensitive reading and numbers accepted as strings — the defaults ASP.NET Core uses for JSON. The same
+options are used by the publisher, the consumers, temporary runs and the dead-letter reprocessor.
+
+There are two ways to change them (v9.0.0), and both say where the options start from.
+
+**Start from a set of defaults and adjust.** The delegate only sets what should differ:
 
 ```csharp
-cfg.ConfigureJsonSerializerOptions(json =>
+// The library's defaults, with one change: camelCase etc. are kept
+cfg.ConfigureJsonSerializerOptions(JsonSerializerDefaults.Web, json =>
 {
-    json.PropertyNameCaseInsensitive = true;
-    json.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
     json.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull;
 });
+
+// Plain System.Text.Json (PascalCase, case-sensitive), with one change
+cfg.ConfigureJsonSerializerOptions(JsonSerializerDefaults.General, json => json.WriteIndented = true);
 ```
 
-If not configured, EasyRabbitFlow falls back to `JsonSerializerOptions.Web` — i.e. camelCase property naming with case-insensitive deserialization, the same defaults ASP.NET Core uses for JSON. Override via `ConfigureJsonSerializerOptions` if you need a different policy.
+**Pass an instance.** The library uses it exactly as it is, adding nothing:
 
-> **Important:** the delegate receives a **fresh, empty `JsonSerializerOptions`**, not a copy of `Web`. Calling `ConfigureJsonSerializerOptions` replaces the policy entirely — if you only set, say, `DefaultIgnoreCondition`, you silently lose camelCase naming and case-insensitive matching. Configure the full policy you want (as in the example above). Call it once: a second call throws a `RabbitFlowException` (v9.0.0).
+```csharp
+cfg.ConfigureJsonSerializerOptions(JsonSerializerOptions.Default);   // plain System.Text.Json
+cfg.ConfigureJsonSerializerOptions(myAppJsonOptions);                // the options the application already uses
+```
+
+Call one form, once: a second call throws a `RabbitFlowException`. A single publish can still override the options
+through [`PublishOptions.JsonOptions`](publishing.md#per-call-amqp-options-publishoptions).
+
+> **Deprecated in v9.0.0: `ConfigureJsonSerializerOptions(json => ...)` without a starting point.** That delegate
+> receives an **empty** `JsonSerializerOptions`, not the web defaults: whatever it does not set falls back to PascalCase
+> and case-sensitive reading, so setting a single property silently changes the format of the messages. It still works
+> exactly as before and now produces a compiler warning. To migrate without changing anything, add
+> `JsonSerializerDefaults.General` as the first argument; to get the library's defaults plus your changes, use
+> `JsonSerializerDefaults.Web` — and check that every service that reads those messages agrees on the property names.
 
 ### Publisher Options
 

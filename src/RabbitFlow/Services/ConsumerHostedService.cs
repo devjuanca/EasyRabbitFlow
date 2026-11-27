@@ -47,7 +47,7 @@ namespace EasyRabbitFlow.Services
 
             var connectionFactory = _root.GetRequiredService<ConnectionFactory>();
 
-            var serializerOptions = _root.GetKeyedService<JsonSerializerOptions>("RabbitFlowJsonSerializer") ?? JsonSerializerOptions.Web;
+            var serializerOptions = _root.GetKeyedService<JsonSerializerOptions>(RabbitFlowJson.ServiceKey) ?? RabbitFlowJson.Default;
 
             var hostSettings = _root.GetService<HostSettings>() ?? new HostSettings();
 

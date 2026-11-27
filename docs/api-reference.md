@@ -51,7 +51,9 @@ Task<BatchPublishResult> PublishBatchToExchangeAsync<TEvent>(this IRabbitFlowPub
 | Method | Description |
 |--------|-------------|
 | `ConfigureHost(Action<HostSettings>)` | Set RabbitMQ connection details |
-| `ConfigureJsonSerializerOptions(Action<JsonSerializerOptions>)` | Customize JSON serialization |
+| `ConfigureJsonSerializerOptions(JsonSerializerDefaults, Action<JsonSerializerOptions>)` | Configure the JSON options starting from the given defaults (`Web` or `General`) (v9.0.0) |
+| `ConfigureJsonSerializerOptions(JsonSerializerOptions)` | Use the given JSON options exactly as they are (v9.0.0) |
+| `ConfigureJsonSerializerOptions(Action<JsonSerializerOptions>)` | **Obsolete since v9.0.0**: the delegate starts from empty options, not the web defaults. Unchanged behavior |
 | `ConfigurePublisher(Action<PublisherConnectionOptions>?)` | Configure publisher behavior |
 | `DeclareExchange(string exchangeName, ExchangeType exchangeType = ExchangeType.Direct, Action<ExchangeDeclaration>? configure = null)` | Declare an application-owned exchange at startup, no consumer required. Throws `RabbitFlowException` on an empty name, a name containing `deadletter`, or a duplicate declaration — see [Configuration](configuration.md#application-owned-exchanges) |
 | `AddConsumer<TConsumer>(string queueName, Action<ConsumerSettings<TConsumer>>)` | Register a consumer |

@@ -83,11 +83,19 @@ namespace EasyRabbitFlow.Services
         }
 
         /// <summary>
-        /// Configures JSON serializer options for message serialization.
-        /// This method allows you to customize how messages are serialized and deserialized 
-        /// when being sent to or received from RabbitMQ.
+        /// Configures the JSON options from a delegate that receives an <b>empty</b>
+        /// <see cref="JsonSerializerOptions"/>: whatever the delegate does not set keeps System.Text.Json's own
+        /// defaults (PascalCase names, case-sensitive reading), not the library's web defaults.
         /// </summary>
+        /// <remarks>
+        /// Deprecated because that starting point is easy to miss: setting a single property drops camelCase naming
+        /// and case-insensitive reading. Its behavior is unchanged. Use
+        /// <see cref="ConfigureJsonSerializerOptions(JsonSerializerDefaults, Action{JsonSerializerOptions})"/> to say
+        /// where the options start from, or <see cref="ConfigureJsonSerializerOptions(JsonSerializerOptions)"/> to
+        /// pass a ready-made instance. Scheduled for removal in the next major version.
+        /// </remarks>
         /// <param name="settings">A delegate to configure the <see cref="JsonSerializerOptions"/>.</param>
+        [Obsolete("This delegate receives an empty JsonSerializerOptions, not the library's web defaults, so what it does not set falls back to PascalCase and case-sensitive reading. Use ConfigureJsonSerializerOptions(JsonSerializerDefaults.Web, json => ...) to adjust the defaults (pass JsonSerializerDefaults.General to keep today's behavior exactly), or ConfigureJsonSerializerOptions(JsonSerializerOptions) to pass an instance. It will be removed in the next major version.")]
         public void ConfigureJsonSerializerOptions(Action<JsonSerializerOptions> settings)
         {
             if (settings is null)
@@ -95,13 +103,58 @@ namespace EasyRabbitFlow.Services
                 throw new ArgumentNullException(nameof(settings));
             }
 
-            EnsureConfiguredOnce(typeof(JsonSerializerOptions), JsonSerializerKey, nameof(ConfigureJsonSerializerOptions));
+            EnsureConfiguredOnce(typeof(JsonSerializerOptions), RabbitFlowJson.ServiceKey, nameof(ConfigureJsonSerializerOptions));
 
             var jsonOptions = new JsonSerializerOptions();
 
             settings.Invoke(jsonOptions);
 
-            _services.AddKeyedSingleton(JsonSerializerKey, jsonOptions);
+            _services.AddKeyedSingleton(RabbitFlowJson.ServiceKey, jsonOptions);
+        }
+
+        /// <summary>
+        /// Configures the JSON options used to serialize and deserialize messages, starting from the given defaults
+        /// and applying the delegate on top of them.
+        /// <para>
+        /// <see cref="JsonSerializerDefaults.Web"/> is what the library uses when nothing is configured: camelCase
+        /// names, case-insensitive reading, numbers accepted as strings. <see cref="JsonSerializerDefaults.General"/>
+        /// is plain System.Text.Json: PascalCase names and case-sensitive reading.
+        /// </para>
+        /// </summary>
+        /// <param name="defaults">The values the options start from.</param>
+        /// <param name="settings">A delegate that adjusts them; it only has to set what should differ.</param>
+        public void ConfigureJsonSerializerOptions(JsonSerializerDefaults defaults, Action<JsonSerializerOptions> settings)
+        {
+            if (settings is null)
+            {
+                throw new ArgumentNullException(nameof(settings));
+            }
+
+            EnsureConfiguredOnce(typeof(JsonSerializerOptions), RabbitFlowJson.ServiceKey, nameof(ConfigureJsonSerializerOptions));
+
+            var jsonOptions = new JsonSerializerOptions(defaults);
+
+            settings.Invoke(jsonOptions);
+
+            _services.AddKeyedSingleton(RabbitFlowJson.ServiceKey, jsonOptions);
+        }
+
+        /// <summary>
+        /// Uses the given JSON options, exactly as they are, to serialize and deserialize messages. Nothing is added
+        /// to them: pass <see cref="JsonSerializerOptions.Default"/> for the plain System.Text.Json behavior, the
+        /// options the application already uses elsewhere, or an instance built for the purpose.
+        /// </summary>
+        /// <param name="options">The options to use.</param>
+        public void ConfigureJsonSerializerOptions(JsonSerializerOptions options)
+        {
+            if (options is null)
+            {
+                throw new ArgumentNullException(nameof(options));
+            }
+
+            EnsureConfiguredOnce(typeof(JsonSerializerOptions), RabbitFlowJson.ServiceKey, nameof(ConfigureJsonSerializerOptions));
+
+            _services.AddKeyedSingleton(RabbitFlowJson.ServiceKey, options);
         }
 
         /// <summary>
@@ -230,8 +283,6 @@ namespace EasyRabbitFlow.Services
 			
             _services.AddSingleton(typeof(IConsumerSettingsMarker), markerInstance);
         }
-
-        private const string JsonSerializerKey = "RabbitFlowJsonSerializer";
 
         // Each of these settings exists once per application. A second call used to replace the first one's values
         // (host, publisher) or be ignored (JSON options) without a word, so it is rejected instead.

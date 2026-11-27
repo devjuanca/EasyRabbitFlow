@@ -23,6 +23,7 @@
 
 - **Breaking: temporary runs report instead of throwing, and `onError` gets the cause** — `onError` now receives the `TemporaryRunError` (stage and reason) between the message and the token; a broker that cannot be reached returns a failed result with stage `Setup` instead of throwing; and a `null` or empty collection invokes the completion callback, as an empty asynchronous source already did. See [Error Handling](docs/temporary-processing.md#error-handling-with-onerror).
 - **Publish methods that name the destination** — `PublishToQueueAsync`, `PublishToExchangeAsync`, `PublishBatchToQueueAsync` and `PublishBatchToExchangeAsync` say where the message goes, so a call with two strings is never ambiguous between "exchange and routing key" and "queue and message id". They are extension methods over `IRabbitFlowPublisher`; `PublishAsync` and `PublishBatchAsync` are unchanged. See [Publishing](docs/publishing.md).
+- **JSON options that say where they start** — `ConfigureJsonSerializerOptions(JsonSerializerDefaults.Web, json => ...)` adjusts a named set of defaults, and `ConfigureJsonSerializerOptions(JsonSerializerOptions)` uses a ready-made instance (for example `JsonSerializerOptions.Default`). The older form with only a delegate is deprecated: it starts from empty options, so setting one property silently dropped camelCase naming. Its behavior is unchanged. See [JSON Serialization](docs/configuration.md#json-serialization).
 - **Publish results you can build in tests** — `PublishResult.Confirmed(...)` / `Failed(...)` and `BatchPublishResult.Confirmed(...)` / `Failed(...)` create results as the publisher returns them, so a fake or mocked `IRabbitFlowPublisher` can return any outcome without reflection. See [Results in your tests](docs/publishing.md#results-in-your-tests).
 - **Explicit publish outcome** — `PublishResult.Outcome` and `BatchPublishResult.Outcome` say what is known about a publication: `Confirmed`, `Returned`, `Rejected`, `NotSent` or `Unknown`. A caller that retries (an application, an outbox) can tell a failure that delivered nothing from one whose fate is unknown and may duplicate. Batches also report `ConfirmedMessageIds`. See [Publish outcome](docs/publishing.md#publish-outcome).
 
@@ -299,6 +300,12 @@ Exchanges and bindings already declared on a broker are never removed, so an exi
 - When an **existing queue is deleted and recreated** (by hand, or an auto-delete queue that comes back), its bindings are gone and the library no longer restores the default one. The old exchange is still there, so a publish to it is accepted and, without `Mandatory = true`, **confirmed by the broker and delivered to no queue** — a silent loss, not a failed result.
 
 **Migration:** if anything publishes to a `{queue}-exchange` you never named, add `ag.GenerateExchange = true` to that consumer's `ConfigureAutoGenerate(...)`. Consumers that set `ExchangeName` or `RoutingKey`, and publishers that publish to a queue by name, need no change. See [When an exchange is generated](docs/consumers.md#when-an-exchange-is-generated).
+
+**`ConfigureJsonSerializerOptions(json => ...)` is obsolete**
+
+Nothing changes at run time: the delegate still receives empty options and messages keep their exact format. The method is marked `[Obsolete]`, so a build that treats warnings as errors fails on it.
+
+**Migration:** add the starting point as the first argument. `JsonSerializerDefaults.General` keeps today's behavior exactly; `JsonSerializerDefaults.Web` gives the library's defaults plus your changes, which can change the property names a delegate did not set — check the services that read those messages first.
 
 **`ConfigureHost`, `ConfigureJsonSerializerOptions` and `ConfigurePublisher` can be called only once**
 
