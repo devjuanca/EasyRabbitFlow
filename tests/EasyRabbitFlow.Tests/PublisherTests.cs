@@ -756,6 +756,54 @@ public class PublisherTests
         }
     }
 
+    [Fact]
+    public async Task PublishAsync_ExchangeWithSeveralQueues_OneRefuses_IsRejected_ButTheOtherQueuesKeepTheMessage()
+    {
+        // Rejected does not mean "delivered nowhere": the broker refuses the publication when any one queue refuses
+        // it, and still delivers to the rest. Publishing again would duplicate the message in those.
+        var id = Guid.NewGuid().ToString("N");
+        var exchange = $"test-rejected-fanout-{id}";
+        var open = $"test-rejected-open-{id}";
+        var full = $"test-rejected-full-{id}";
+
+        await using var sp = (ServiceProvider)_fixture.BuildServiceProvider();
+        var publisher = sp.GetRequiredService<IRabbitFlowPublisher>();
+        using var conn = await _fixture.CreateDirectConnectionAsync();
+        using var ch = await conn.CreateChannelAsync();
+
+        await ch.ExchangeDeclareAsync(exchange, "fanout", durable: true);
+        await ch.QueueDeclareAsync(open, durable: true, exclusive: false, autoDelete: false,
+            arguments: new Dictionary<string, object?> { ["x-queue-type"] = "classic" });
+        await ch.QueueDeclareAsync(full, durable: true, exclusive: false, autoDelete: false, arguments: new Dictionary<string, object?>
+        {
+            ["x-queue-type"] = "classic",
+            ["x-max-length"] = 1,
+            ["x-overflow"] = "reject-publish"
+        });
+        await ch.QueueBindAsync(open, exchange, "");
+        await ch.QueueBindAsync(full, exchange, "");
+
+        try
+        {
+            var fits = await publisher.PublishToExchangeAsync(new TestEvent { Id = "fits" }, exchange, "", messageId: "fits");
+            Assert.Equal(EasyRabbitFlow.Settings.PublishOutcome.Confirmed, fits.Outcome);
+
+            var refused = await publisher.PublishToExchangeAsync(new TestEvent { Id = "refused-by-one" }, exchange, "", messageId: "refused-by-one");
+            Assert.False(refused.Success);
+            Assert.Equal(EasyRabbitFlow.Settings.PublishOutcome.Rejected, refused.Outcome);
+
+            // The queue with room took both; the full one kept only the first.
+            Assert.Equal(new[] { "fits", "refused-by-one" }, await DrainMessageIdsAsync(ch, open, 2));
+            Assert.Equal(1u, await ch.MessageCountAsync(full));
+        }
+        finally
+        {
+            await ch.QueueDeleteAsync(open);
+            await ch.QueueDeleteAsync(full);
+            await ch.ExchangeDeleteAsync(exchange);
+        }
+    }
+
     private static int GetPooledChannelCount(RabbitFlowPublisher publisher)
     {
         var field = typeof(RabbitFlowPublisher).GetField("pooledChannelCount", BindingFlags.Instance | BindingFlags.NonPublic);

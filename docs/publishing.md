@@ -215,7 +215,7 @@ Task<BatchPublishResult> PublishBatchAsync<TEvent>(IReadOnlyList<TEvent> message
 |-----------|---------------|----------------------------|------------------------|
 | `Confirmed` | The broker confirmed it (a transactional batch: the transaction was committed) | Yes, if it was routable | Not needed |
 | `Returned` | `Mandatory = true` and the broker could not route it | No | Yes, once the route exists |
-| `Rejected` | The broker refused it (a nack — for example a full queue with `x-overflow = reject-publish`) | No | Yes |
+| `Rejected` | The broker refused it (a nack — for example a full queue with `x-overflow = reject-publish`) | Not in the queue that refused it. **Other queues bound to the same exchange keep their copy** | Only when a single queue receives the message; otherwise it duplicates in the queues that accepted it |
 | `NotSent` | It failed before anything reached the broker: no connection or channel, a serialization error, an invalid message. For a transactional batch, also any failure before the commit | No | Yes |
 | `Unknown` | It was handed to the broker and the answer was not learnt: the connection dropped, the wait was cancelled or timed out, a commit did not complete | **Maybe** | It can duplicate: use a deterministic `MessageId` and deduplicate at the consumer |
 
@@ -231,8 +231,12 @@ switch (result.Outcome)
         break;
     case PublishOutcome.NotSent:
     case PublishOutcome.Returned:
-    case PublishOutcome.Rejected:
         // Nothing was delivered: retrying cannot duplicate.
+        await RetryLaterAsync(order);
+        break;
+    case PublishOutcome.Rejected:
+        // Published straight to one queue, so nothing was delivered. Behind an exchange with several queues,
+        // treat it like Unknown: the queues that did not refuse it already have the message.
         await RetryLaterAsync(order);
         break;
     case PublishOutcome.Unknown:
@@ -242,8 +246,17 @@ switch (result.Outcome)
 }
 ```
 
+**`Rejected` behind an exchange with several queues.** RabbitMQ refuses a publication when **any** queue it routes to
+refuses it, and still delivers it to the others. A fanout exchange bound to a queue with room and to a full
+`reject-publish` queue answers `Rejected` while the first queue receives the message. Only a publish that reaches a
+single queue (a queue by name, or an exchange with one matching binding) can be retried without duplicating; anywhere
+else, retry with the same `MessageId` and deduplicate at the consumer, as for `Unknown`.
+
 For a failed batch, `Outcome` describes the message or step that ended it, and `ConfirmedMessageIds` lists what the
-broker had accepted by then.
+broker had accepted by then. When the messages of a `Confirm` window fail in different ways — one refused, another
+whose confirmation was lost — the batch reports the least certain outcome: `Unknown` if the fate of any message was not
+learnt. `MessageIds` minus `ConfirmedMessageIds` are the messages to treat as undetermined; the batch does not say which
+of them was refused and which is unknown.
 
 #### Results in your tests
 

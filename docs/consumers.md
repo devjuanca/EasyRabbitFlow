@@ -275,7 +275,11 @@ inside the handler, with the resilience tool the application already uses — fo
 > - the next attempt comes from the reprocessor, at least 10 minutes later, not `RetryInterval` milliseconds later —
 >   and only if `ConfigureDeadLetterReprocess` is configured;
 > - the metric `easyrabbitflow.messages.retried` and the "Attempt n/m" warning are gone;
-> - the derived [`x-consumer-timeout`](#consumer-timeout) no longer multiplies by the number of attempts.
+> - the derived [`x-consumer-timeout`](#consumer-timeout) no longer multiplies by the number of attempts;
+> - **the order of processing can change.** An in-process retry held its delivery, so with `PrefetchCount = 1` the
+>   next message waited for it. A message that fails now leaves the queue and comes back from the reprocessor later,
+>   behind every message that arrived in between. A consumer that depends on processing messages in order must not
+>   rely on retries to keep it.
 
 ### Queue types
 

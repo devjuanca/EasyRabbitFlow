@@ -18,8 +18,9 @@ namespace EasyRabbitFlow.Settings
         /// <summary>
         /// Gets what is known about the publication: confirmed, returned, rejected, never sent, or unknown.
         /// <see cref="Success"/> is <c>true</c> exactly when this is <see cref="PublishOutcome.Confirmed"/>.
-        /// Read it before retrying a failed publish: only <see cref="PublishOutcome.NotSent"/>,
-        /// <see cref="PublishOutcome.Returned"/> and <see cref="PublishOutcome.Rejected"/> rule out a duplicate.
+        /// Read it before retrying a failed publish: <see cref="PublishOutcome.NotSent"/> and
+        /// <see cref="PublishOutcome.Returned"/> rule out a duplicate; <see cref="PublishOutcome.Rejected"/> does so
+        /// only when a single queue receives the message, because queues that did not refuse it keep their copy.
         /// </summary>
         public PublishOutcome Outcome { get; }
 
@@ -149,7 +150,9 @@ namespace EasyRabbitFlow.Settings
         /// <summary>
         /// Gets what failed the batch, or <see cref="PublishOutcome.Confirmed"/> when every message was published.
         /// For a failed batch it describes the message or step that ended it; <see cref="ConfirmedMessageIds"/>
-        /// lists what the broker had accepted by then.
+        /// lists what the broker had accepted by then. When several messages of a <c>Confirm</c> batch fail in
+        /// different ways, the least certain one is reported: <see cref="PublishOutcome.Unknown"/> if the fate of
+        /// any message was not learnt.
         /// </summary>
         public PublishOutcome Outcome { get; }
 

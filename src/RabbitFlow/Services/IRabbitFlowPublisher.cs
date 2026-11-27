@@ -592,10 +592,10 @@ namespace EasyRabbitFlow.Services
         }
 
         // Awaits every publish of the window, also after one fails, so no confirmation is left unobserved and the
-        // result lists every message the broker did confirm. Returns the first failure, if any.
+        // result lists every message the broker did confirm. Returns the failure that represents the window, if any.
         private static async Task<Exception?> SettleConfirmWindowAsync(List<(string MessageId, ValueTask Publish)> window, List<string> confirmed)
         {
-            Exception? firstFailure = null;
+            Exception? failure = null;
 
             foreach (var (messageId, publish) in window)
             {
@@ -607,13 +607,31 @@ namespace EasyRabbitFlow.Services
                 }
                 catch (Exception ex)
                 {
-                    firstFailure ??= ex;
+                    failure = MostUncertainFailure(failure, ex);
                 }
             }
 
             window.Clear();
 
-            return firstFailure;
+            return failure;
+        }
+
+        // A window can fail in several ways at once: a message the broker refused, and others whose confirmation
+        // never arrived because the connection dropped. The batch reports one outcome, so it has to be the one a
+        // caller can act on safely: if the fate of any message is unknown, the batch is unknown, whatever failed
+        // first. Among failures of the same kind the earliest is kept.
+        internal static Exception MostUncertainFailure(Exception? current, Exception candidate)
+        {
+            if (current is null)
+            {
+                return candidate;
+            }
+
+            var currentIsUnknown = ClassifyFailure(current, handedToBroker: true) == PublishOutcome.Unknown;
+
+            var candidateIsUnknown = ClassifyFailure(candidate, handedToBroker: true) == PublishOutcome.Unknown;
+
+            return candidateIsUnknown && !currentIsUnknown ? candidate : current;
         }
 
         private static string ResolveBatchMessageId<TEvent>(IReadOnlyList<TEvent> messages, int index, Func<TEvent, string>? messageIdSelector) where TEvent : class

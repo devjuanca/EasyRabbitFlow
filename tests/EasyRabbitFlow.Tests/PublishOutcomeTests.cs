@@ -167,4 +167,32 @@ public class PublishOutcomeTests
         Assert.Empty(bare.MessageIds);
         Assert.Empty(bare.ConfirmedMessageIds);
     }
+
+    [Fact]
+    public void WindowWithMixedFailures_ReportsTheUnknownOne_WhateverFailedFirst()
+    {
+        // A refused or returned message says something certain; a lost confirmation does not. One uncertain message
+        // makes the whole batch uncertain.
+        Assert.Same(ConnectionLost, RabbitFlowPublisher.MostUncertainFailure(Unroutable, ConnectionLost));
+        Assert.Same(ConnectionLost, RabbitFlowPublisher.MostUncertainFailure(ConnectionLost, Unroutable));
+        Assert.Same(Cancelled, RabbitFlowPublisher.MostUncertainFailure(Unroutable, Cancelled));
+    }
+
+    [Fact]
+    public void WindowWithFailuresOfTheSameKind_KeepsTheEarliest()
+    {
+        var laterUnroutable = new RabbitFlowUnroutableMessageException("orders", "us", 312, "NO_ROUTE");
+
+        Assert.Same(Unroutable, RabbitFlowPublisher.MostUncertainFailure(Unroutable, laterUnroutable));
+        Assert.Same(ConnectionLost, RabbitFlowPublisher.MostUncertainFailure(ConnectionLost, Cancelled));
+        Assert.Same(Unroutable, RabbitFlowPublisher.MostUncertainFailure(null, Unroutable));
+    }
+
+    [Fact]
+    public void WindowWithARefusedMessageAndALostConfirmation_ClassifiesTheBatchAsUnknown()
+    {
+        var representative = RabbitFlowPublisher.MostUncertainFailure(Unroutable, ConnectionLost);
+
+        Assert.Equal(PublishOutcome.Unknown, RabbitFlowPublisher.ClassifyBatchFailure(representative, failedBeforeSend: false, ChannelMode.Confirm, commitStarted: false));
+    }
 }

@@ -123,6 +123,8 @@ EasyRabbitFlow works against **RabbitMQ 3.13+ and 4.x**. RabbitMQ 4.x introduced
 
 - **Transient non-exclusive queues are denied by default (`transient_nonexcl_queues`).** RabbitMQ 4.3+ rejects queues that are **both non-durable and non-exclusive** by default (`INTERNAL_ERROR - Feature 'transient_nonexcl_queues' is deprecated`). The library's default is `DurableQueue = true`, so the default configuration is safe. **Only if you explicitly set `DurableQueue = false`** on a consumer will 4.3+ reject it by default — keep the queue durable (recommended) or enable `deprecated_features.permit.transient_nonexcl_queues = true` on the broker. Temporary queues created via `IRabbitFlowTemporary` are **exclusive**, so they are unaffected — and since v8.4.0 they are declared explicitly **classic** (`x-queue-type = classic`), so a broker with `default_queue_type = quorum` cannot change their type (quorum queues cannot be exclusive anyway). See [Queue type and broker versions](docs/temporary-processing.md#queue-type-and-broker-versions).
 
+- **Deploying on a new broker: exchanges you never named (v9.0.0).** Before v9.0.0 every auto-generated consumer declared `{queue}-exchange` and bound its queue to it, whether or not anything used it. From v9.0.0 that exchange is declared only when the consumer sets `ExchangeName`, `RoutingKey` or `GenerateExchange = true`. On the broker you are leaving it still exists, so a publisher that sends to it keeps working there; on a **new** broker or vhost it is never created and that publish returns a failed result. Before moving a service, check what its publishers send to: anything addressed to a `{queue}-exchange` nobody named needs `GenerateExchange = true` on the consumer (or the publisher changed to publish to the queue by name). See [Breaking Changes (v9.0.0)](#breaking-changes-v900).
+
 - **Not affected:** the library uses per-consumer QoS (`global: false`), so the deprecation of global QoS does not apply, and it never sets the removed CQv1 arguments (`x-queue-mode`, `x-queue-version = 1`).
 
 ---
@@ -362,6 +364,8 @@ In `Confirm` mode `MessageIds` used to contain only the messages the broker had 
 **In-process retries are removed (`ConfigureRetryPolicy`, `RetryPolicy<TConsumer>`)**
 
 Deprecated since v8.4.0. A delivery now gets one handler attempt: a transient failure or a handler timeout is dead-lettered after it, instead of being retried `MaxRetryCount` times inside the same delivery. Retries come from the dead-letter reprocessor, at least 10 minutes later, and only for consumers that configure it. The metric `easyrabbitflow.messages.retried` is gone, and the derived `x-consumer-timeout` is now `max(60s, Timeout + 30s + 10s)`, without the per-attempt multiplier.
+
+Processing order can change too: an in-process retry held its delivery, so with `PrefetchCount = 1` the next message waited; a message that fails now comes back from the reprocessor later, behind the messages that arrived in between.
 
 **Migration:** delete the `ConfigureRetryPolicy(...)` call and add `ConfigureDeadLetterReprocess(...)` if the consumer has none. A retry that must happen within seconds belongs inside the handler (for example a retry policy on the `HttpClient` it calls), kept under `Timeout`. A quorum queue created by an earlier version with a retry policy keeps its larger `x-consumer-timeout`; the consumer adopts it with a warning, and deleting and recreating the queue applies the new value. See [Retries](docs/consumers.md#retries).
 

@@ -19,7 +19,10 @@ namespace EasyRabbitFlow.Settings
 
         /// <summary>
         /// The broker refused the message (a negative acknowledgement), for example a full queue declared with
-        /// <c>x-overflow = reject-publish</c>. The message is not in the queue that refused it.
+        /// <c>x-overflow = reject-publish</c>. The message is not in the queue that refused it — but when an
+        /// exchange routes it to several queues, the broker refuses the publication if any one of them does, and the
+        /// other queues still receive it. Publishing again is free of duplicates only when a single queue receives
+        /// the message.
         /// </summary>
         Rejected,
 
