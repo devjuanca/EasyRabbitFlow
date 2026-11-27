@@ -222,6 +222,13 @@ Task<BatchPublishResult> PublishBatchAsync<TEvent>(IReadOnlyList<TEvent> message
 The classification is conservative on purpose: `NotSent` is reported only when the library can show that nothing was
 handed to the broker. A cancellation after that point is `Unknown`, even though the message often was not delivered.
 
+**The last two columns are about one message.** They hold as written for a `PublishResult`. On a `BatchPublishResult`,
+`Outcome` describes the message or step that ended the batch, not every message in it: a `Confirm` batch that ends with
+`NotSent` — its fifth message could not be serialized — has four messages already confirmed and delivered, and
+publishing the whole batch again would duplicate them. For a batch, read `ConfirmedMessageIds` to know what is already
+in, and publish again only the rest. The exception is a `Transactional` batch with `NotSent`: the transaction was never
+committed, so none of its messages was delivered.
+
 ```csharp
 var result = await publisher.PublishAsync(order, queueName: "orders-queue", messageId: $"order-{order.Id}-created");
 

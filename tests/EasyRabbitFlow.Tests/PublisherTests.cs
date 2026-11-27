@@ -694,6 +694,9 @@ public class PublisherTests
             Assert.False(rejected.Success);
             Assert.Equal(EasyRabbitFlow.Settings.PublishOutcome.Rejected, rejected.Outcome);
 
+            // What the broker's negative acknowledgement looks like to the library: a publish error that is not a return.
+            Assert.False(Assert.IsType<RabbitMQ.Client.Exceptions.PublishException>(rejected.Error).IsReturn);
+
             // NotSent: it could not even be serialized, so nothing reached the broker.
             var notSent = await publisher.PublishAsync(new PoisonSerializationEvent { Id = "bad", ShouldThrow = true }, queueName: queue);
             Assert.False(notSent.Success);

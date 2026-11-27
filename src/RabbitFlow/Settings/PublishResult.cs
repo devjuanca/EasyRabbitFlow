@@ -153,6 +153,11 @@ namespace EasyRabbitFlow.Settings
         /// lists what the broker had accepted by then. When several messages of a <c>Confirm</c> batch fail in
         /// different ways, the least certain one is reported: <see cref="PublishOutcome.Unknown"/> if the fate of
         /// any message was not learnt.
+        /// <para>
+        /// It is not a statement about every message of the batch: a <c>Confirm</c> batch that ends with
+        /// <see cref="PublishOutcome.NotSent"/> can hold messages confirmed before the one that could not be sent.
+        /// Publish again only what is missing from <see cref="ConfirmedMessageIds"/>.
+        /// </para>
         /// </summary>
         public PublishOutcome Outcome { get; }
 

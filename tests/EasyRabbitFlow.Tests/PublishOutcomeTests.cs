@@ -195,4 +195,42 @@ public class PublishOutcomeTests
 
         Assert.Equal(PublishOutcome.Unknown, RabbitFlowPublisher.ClassifyBatchFailure(representative, failedBeforeSend: false, ChannelMode.Confirm, commitStarted: false));
     }
+
+    // A negative acknowledgement from the broker, as the client reports it: a publish error that is not a return.
+    private static readonly Exception Nacked = new RabbitMQ.Client.Exceptions.PublishException(7, isReturn: false);
+
+    [Fact]
+    public void NegativeAcknowledgement_IsRejected()
+    {
+        Assert.Equal(PublishOutcome.Rejected, RabbitFlowPublisher.ClassifyFailure(Nacked, handedToBroker: true));
+        Assert.Equal(PublishOutcome.Returned, RabbitFlowPublisher.ClassifyFailure(new RabbitMQ.Client.Exceptions.PublishException(8, isReturn: true), handedToBroker: true));
+    }
+
+    [Fact]
+    public void WindowWithANackAndALostConfirmation_ReportsUnknown_WhateverFailedFirst()
+    {
+        Assert.Same(ConnectionLost, RabbitFlowPublisher.MostUncertainFailure(Nacked, ConnectionLost));
+        Assert.Same(ConnectionLost, RabbitFlowPublisher.MostUncertainFailure(ConnectionLost, Nacked));
+
+        Assert.Equal(PublishOutcome.Unknown, RabbitFlowPublisher.ClassifyBatchFailure(
+            RabbitFlowPublisher.MostUncertainFailure(Nacked, Cancelled), failedBeforeSend: false, ChannelMode.Confirm, commitStarted: false));
+    }
+
+    [Fact]
+    public void WindowWithOnlyNacks_IsRejected_AndKeepsTheEarliest()
+    {
+        var laterNack = new RabbitMQ.Client.Exceptions.PublishException(9, isReturn: false);
+
+        var representative = RabbitFlowPublisher.MostUncertainFailure(Nacked, laterNack);
+
+        Assert.Same(Nacked, representative);
+        Assert.Equal(PublishOutcome.Rejected, RabbitFlowPublisher.ClassifyBatchFailure(representative, failedBeforeSend: false, ChannelMode.Confirm, commitStarted: false));
+    }
+
+    [Fact]
+    public void WindowWithANackAndAReturn_KeepsTheEarliest_BecauseBothAreCertain()
+    {
+        Assert.Same(Nacked, RabbitFlowPublisher.MostUncertainFailure(Nacked, Unroutable));
+        Assert.Same(Unroutable, RabbitFlowPublisher.MostUncertainFailure(Unroutable, Nacked));
+    }
 }
